@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # 22, not 20: matches web/Dockerfile's node:22-alpine base image.
       # Node 20 was found to fail npm test entirely (undici, a
@@ -24,7 +24,7 @@ jobs:
       # Node 22 on) — discovered by actually running this workflow, not
       # assumed.
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 

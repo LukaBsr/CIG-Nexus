@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # libssl-dev/libcurl4-openssl-dev: required by CMakeLists.txt's
       # find_package(OpenSSL REQUIRED)/find_package(CURL REQUIRED) (JWT
