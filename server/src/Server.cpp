@@ -123,10 +123,12 @@ void Server::start() {
     last_revocation_poll_ = std::chrono::steady_clock::now();
 
     while (running_) {
-        int client_fd = listener_.accept();
-        if (client_fd >= 0) {
-            std::cout << "Client connected (fd=" << client_fd << ")" << std::endl;
-            connections_.emplace(client_fd, std::make_unique<Connection>(client_fd));
+        // #120: every status but Accepted means "no new connection this
+        // tick"; the next tick retries. Only a broken listener throws.
+        const AcceptResult accepted = listener_.accept();
+        if (accepted.status == AcceptResult::Status::Accepted) {
+            std::cout << "Client connected (fd=" << accepted.fd << ")" << std::endl;
+            connections_.emplace(accepted.fd, std::make_unique<Connection>(accepted.fd));
         }
 
         for (auto it = connections_.begin(); it != connections_.end();) {

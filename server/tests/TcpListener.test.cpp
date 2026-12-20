@@ -3,8 +3,11 @@
 #include "TcpListener.hpp"
 
 #include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <stdexcept>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -32,9 +35,9 @@ int connect_loopback(uint16_t port) {
 // doesn't run an event loop, so poll briefly for the connection to land.
 int accept_with_retry(TcpListener& listener) {
     for (int i = 0; i < 100; ++i) {
-        const int fd = listener.accept();
-        if (fd >= 0) {
-            return fd;
+        const AcceptResult result = listener.accept();
+        if (result.status == AcceptResult::Status::Accepted) {
+            return result.fd;
         }
         ::usleep(10000);
     }
@@ -78,4 +81,59 @@ TEST_CASE("TcpListener enables and tunes SO_KEEPALIVE on accepted sockets") {
 
     ::close(client_fd);
     ::close(server_fd);
+}
+
+// #120: which accept() errors end the server and which do not.
+TEST_CASE("classifyAcceptErrno sorts accept() errors by what the server should do") {
+    CHECK(classifyAcceptErrno(EAGAIN) == AcceptErrorClass::NoPending);
+    CHECK(classifyAcceptErrno(EWOULDBLOCK) == AcceptErrorClass::NoPending);
+
+    CHECK(classifyAcceptErrno(ECONNABORTED) == AcceptErrorClass::Transient);
+    CHECK(classifyAcceptErrno(EINTR) == AcceptErrorClass::Transient);
+    CHECK(classifyAcceptErrno(EPROTO) == AcceptErrorClass::Transient);
+
+    CHECK(classifyAcceptErrno(EMFILE) == AcceptErrorClass::ResourceExhausted);
+    CHECK(classifyAcceptErrno(ENFILE) == AcceptErrorClass::ResourceExhausted);
+    CHECK(classifyAcceptErrno(ENOBUFS) == AcceptErrorClass::ResourceExhausted);
+    CHECK(classifyAcceptErrno(ENOMEM) == AcceptErrorClass::ResourceExhausted);
+
+    CHECK(classifyAcceptErrno(EBADF) == AcceptErrorClass::Fatal);
+    CHECK(classifyAcceptErrno(EINVAL) == AcceptErrorClass::Fatal);
+    CHECK(classifyAcceptErrno(ENOTSOCK) == AcceptErrorClass::Fatal);
+    CHECK(classifyAcceptErrno(EFAULT) == AcceptErrorClass::Fatal);
+    CHECK(classifyAcceptErrno(EOPNOTSUPP) == AcceptErrorClass::Fatal);
+}
+
+TEST_CASE("TcpListener::accept reports NoPending when the backlog is empty") {
+    TcpListener listener(0);
+    listener.start();
+
+    const AcceptResult result = listener.accept();
+    CHECK(result.status == AcceptResult::Status::NoPending);
+    CHECK(result.fd == -1);
+}
+
+TEST_CASE("TcpListener::accept still throws when the listener itself is broken") {
+    TcpListener listener(0); // never started: accept() on fd -1 fails with EBADF
+    CHECK_THROWS_AS(listener.accept(), std::runtime_error);
+}
+
+TEST_CASE("AcceptErrorLogThrottle allows one line per interval and counts the rest") {
+    using Clock = AcceptErrorLogThrottle::Clock;
+    AcceptErrorLogThrottle throttle(std::chrono::seconds(1));
+    const Clock::time_point t0 = Clock::now();
+
+    REQUIRE(throttle.allow(t0));
+    CHECK(throttle.takeSuppressed() == 0);
+
+    CHECK_FALSE(throttle.allow(t0 + std::chrono::milliseconds(100)));
+    CHECK_FALSE(throttle.allow(t0 + std::chrono::milliseconds(999)));
+
+    REQUIRE(throttle.allow(t0 + std::chrono::seconds(1)));
+    CHECK(throttle.takeSuppressed() == 2);
+    CHECK(throttle.takeSuppressed() == 0);
+
+    CHECK_FALSE(throttle.allow(t0 + std::chrono::milliseconds(1500)));
+    REQUIRE(throttle.allow(t0 + std::chrono::milliseconds(2500)));
+    CHECK(throttle.takeSuppressed() == 1);
 }

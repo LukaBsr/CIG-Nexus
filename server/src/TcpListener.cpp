@@ -3,9 +3,11 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <iostream>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <stdexcept>
+#include <string>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -38,9 +40,59 @@ void enableKeepalive(int fd) {
     ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
 }
 
+// #120: a sustained fd shortage fails accept() on every loop tick, so the
+// log line for it is held to one per second.
+constexpr std::chrono::seconds kExhaustionLogInterval{1};
+
 } // namespace
 
-TcpListener::TcpListener(uint16_t port) : port_(port), socket_fd_(-1) {}
+AcceptErrorClass classifyAcceptErrno(int err) {
+    switch (err) {
+    case EAGAIN:
+#if EWOULDBLOCK != EAGAIN
+    case EWOULDBLOCK:
+#endif
+        return AcceptErrorClass::NoPending;
+
+    // The pending connection went away, or the call was interrupted: no
+    // connection this time, the next call may succeed. accept(2) also
+    // documents ECONNABORTED as a per-connection error to retry.
+    case ECONNABORTED:
+    case EINTR:
+    case EPROTO:
+        return AcceptErrorClass::Transient;
+
+    // Out of descriptors or kernel memory. The connection stays in the
+    // backlog, existing connections are unaffected.
+    case EMFILE:
+    case ENFILE:
+    case ENOBUFS:
+    case ENOMEM:
+        return AcceptErrorClass::ResourceExhausted;
+
+    default:
+        return AcceptErrorClass::Fatal;
+    }
+}
+
+bool AcceptErrorLogThrottle::allow(Clock::time_point now) {
+    if (has_logged_ && now - last_logged_ < interval_) {
+        ++suppressed_;
+        return false;
+    }
+    has_logged_ = true;
+    last_logged_ = now;
+    return true;
+}
+
+uint64_t AcceptErrorLogThrottle::takeSuppressed() {
+    const uint64_t count = suppressed_;
+    suppressed_ = 0;
+    return count;
+}
+
+TcpListener::TcpListener(uint16_t port)
+    : port_(port), socket_fd_(-1), exhaustion_log_throttle_(kExhaustionLogInterval) {}
 
 TcpListener::~TcpListener() {
     if (socket_fd_ != -1) {
@@ -113,13 +165,22 @@ uint16_t TcpListener::bound_port() const {
     return ntohs(addr.sin_port);
 }
 
-int TcpListener::accept() {
+AcceptResult TcpListener::accept() {
     int client_fd = ::accept(socket_fd_, nullptr, nullptr);
     if (client_fd == -1) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            return -1; // No pending connections (non-blocking)
+        const int err = errno;
+        switch (classifyAcceptErrno(err)) {
+        case AcceptErrorClass::NoPending:
+            return {AcceptResult::Status::NoPending, -1};
+        case AcceptErrorClass::Transient:
+            return {AcceptResult::Status::Transient, -1};
+        case AcceptErrorClass::ResourceExhausted:
+            logResourceExhausted(err);
+            return {AcceptResult::Status::ResourceExhausted, -1};
+        case AcceptErrorClass::Fatal:
+            break;
         }
-        throw std::runtime_error(std::string("Failed to accept connection: ") + strerror(errno));
+        throw std::runtime_error(std::string("Failed to accept connection: ") + strerror(err));
     }
 
     // Set client socket to non-blocking
@@ -137,5 +198,17 @@ int TcpListener::accept() {
 
     enableKeepalive(client_fd);
 
-    return client_fd;
+    return {AcceptResult::Status::Accepted, client_fd};
+}
+
+void TcpListener::logResourceExhausted(int err) {
+    if (!exhaustion_log_throttle_.allow(AcceptErrorLogThrottle::Clock::now())) {
+        return;
+    }
+    std::cerr << "accept() failed: " << strerror(err) << ", existing connections keep running";
+    const uint64_t suppressed = exhaustion_log_throttle_.takeSuppressed();
+    if (suppressed > 0) {
+        std::cerr << " (" << suppressed << " more since the last report)";
+    }
+    std::cerr << std::endl;
 }
