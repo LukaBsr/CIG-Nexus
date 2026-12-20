@@ -139,7 +139,21 @@ void Server::start() {
                 continue;
             }
 
-            auto frames = conn->pollFrames();
+            // FrameDecoder throws on a zero or larger-than-1-MiB length
+            // prefix. That is one client's protocol violation: drop that
+            // connection through the same path as a read failure instead
+            // of letting the exception end start() for everyone (#117).
+            std::vector<std::vector<uint8_t>> frames;
+            try {
+                frames = conn->pollFrames();
+            } catch (const std::exception& e) {
+                std::cerr << "Frame error (fd=" << fd << "): " << e.what() << ", closing connection"
+                          << std::endl;
+                removeSessionTrackingPresence(fd);
+                it = connections_.erase(it);
+                continue;
+            }
+
             for (const auto& frame : frames) {
                 protocol::Message message;
 

@@ -3,6 +3,7 @@
 ## Unreleased
 
 **Fixes**
+- The C++ server no longer exits when a TCP client sends a zero or larger-than-1-MiB length prefix. Only that connection is closed (same cleanup as a disconnect) and every other user stays connected. Port 4242 is published in `docker-compose.yml`, so any direct TCP client could previously stop the server with four bytes (#117)
 - `BROADCAST` (lobby chat and `PRESENCE_UPDATE`) now reaches identified connections only; previously a socket that never completed `IDENTIFY` still received them (#30)
 - `GUILD_LIST` entries carry `is_member`, so a returning user's guild rail and Join buttons are correct after a page load (#31)
 - `ProfileView` falls back to its existing "Profile unavailable" state when `fetchProfile()` rejects (a network failure, or a malformed response body); previously an unhandled rejection left the modal stuck on "Loading…" indefinitely
