@@ -1,6 +1,6 @@
 # Server Event Loop: Readiness-Based I/O and Buffered Writes
 
-**Status: proposed (2026-12-20), not built.** Design note for
+**Status: proposed (2026-12-20); step 1 of §8 done (2026-12-20), steps 2 to 7 not built.** Design note for
 [#112](https://github.com/LukaBsr/CIG-Nexus/issues/112) (`status: needs-design`).
 Implements step 2 of the [architecture review's decision](review-2026-12.md#5-decision)
 (Trajectory 1) and fixes findings 2 and 3 of that review. No code exists for
@@ -21,6 +21,10 @@ changed `TcpListener::accept()` error handling in today's polling loop:
 transient and resource errors no longer stop the server, only a broken
 listener still throws. §1.2's description of `accept()` predates it; §2.3.1
 is the contract the new loop keeps.
+
+**2026-12-20:** step 1 of §8 (A5, decompose `Server::start()`) is done,
+with no behavior change. §6.1's table gives the new locations; other
+`Server.cpp` citations in this note still refer to `b17914d`.
 
 ---
 
@@ -620,25 +624,34 @@ blocks again.
 
 ### 6.1 A5: decomposing `Server::start()`
 
-No document in `docs/` defines "A5"; the only reference found is #112
-itself. This note takes it to mean splitting `Server::start()`
-(`Server.cpp:100-257`, about 160 lines, well past the 60-line prompt in
-CLAUDE.md's code organization rule) into functions with one job each. If
-A5 was meant to cover more than that, this section needs adjusting.
+A5 comes from the September 2026 file-cohesion audit that produced the
+PR #40 to #49 refactor stack, where it was deferred as "decompose
+Server::start(), real restructuring with iterator-invalidation and
+tick-order risk".
 
 The two pieces of work overlap almost entirely, so they are sequenced:
 **A5 first, as a behavior-preserving extraction against the current
 polling loop**, then the epoll change swaps the inside of the loop. The
 extraction targets match the new structure:
 
-| Extracted function | From | Becomes in the epoll loop |
+| Extracted function | Location after step 1 | Becomes in the epoll loop |
 |---|---|---|
-| `runStartup()` | `Server.cpp:105-123` | unchanged |
-| `processFrames(fd, frames)` | `Server.cpp:143-230` | called from `handleConnectionEvent` |
-| `deliverResponses(fd, responses)` | `Server.cpp:171-191` | unchanged body, enqueue instead of send |
-| `completeIdentify(fd)` | `Server.cpp:202-228` | unchanged |
-| `runPeriodicWork()` | `Server.cpp:234-244` | split into post-I/O phase and timer callback |
-| `runShutdown()` | `Server.cpp:249-254` | plus closing every connection |
+| `runStartup()` | `Server.cpp:152-172` | unchanged |
+| `processFrames(fd, frames)` | `Server.cpp:174-212` | called from `handleConnectionEvent` |
+| `deliverResponses(fd, responses)` | `ServerDelivery.cpp:78-108` | unchanged body, enqueue instead of send |
+| `completeIdentify(fd)` | `ServerSessionLifecycle.cpp:127-152` | unchanged |
+| `runPeriodicWork()` | `Server.cpp:214-226` | split into post-I/O phase and timer callback |
+| `runShutdown()` | `Server.cpp:228-237` | plus closing every connection |
+
+**2026-12-20, step 1 done.** `start()` (`Server.cpp:99-150`) keeps the
+already-running guard, the accept step, the per-connection read loop
+(read, the #118 frame-error catch, then `processFrames()`) and the 100 ms
+sleep. The read loop is the only code that erases from `connections_`
+while iterating it, so both erase sites stay in `start()` and no iterator
+crosses a function boundary; none of the extracted functions inserts into
+or erases from `connections_`. `deliverResponses()` returns whether any
+response was `IDENTIFIED`, which `processFrames()` uses to decide on
+`completeIdentify()`.
 
 With that in place, the epoll PR touches the loop skeleton and the
 delivery functions only, and the frame-handling code moves zero lines.
@@ -772,7 +785,7 @@ on its own. Behavior-preserving steps first.
 
 | # | PR | Behavior change | New tests |
 |---|---|---|---|
-| 1 | `refactor(server): decompose Server::start()` (A5, §6.1) | none | none (existing suite) |
+| 1 | `refactor(server): decompose Server::start()` (A5, §6.1), **done 2026-12-20** | none | none (existing suite) |
 | 2 | `refactor(server): route every disconnect through closeConnection()` (§5.4 table, first three rows) | none | none |
 | 3 | `feat(server): OutboundBuffer with partial-write tracking` (class and unit tests only, not wired) | none | §7.1 |
 | 4 | `docs(protocol): document slow-consumer disconnect` (spec Behavior Note, §3.4) | none (spec only) | none |
