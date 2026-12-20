@@ -1,7 +1,6 @@
 #include "Server.hpp"
 #include "protocol/MessageBuilders.hpp"
 #include "protocol/MessageParser.hpp"
-#include "util/DebugFlags.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -102,25 +101,7 @@ void Server::start() {
         throw std::runtime_error("Server is already running");
     }
 
-    listener_.start();
-    running_ = true;
-    std::cout << "CIG Nexus Server starting on port " << port_ << std::endl;
-
-    hydrateGuildCatalog();
-    hydrateMessageSequences();
-    if (message_worker_) {
-        message_worker_->start();
-    }
-    if (hydration_worker_) {
-        hydration_worker_->start();
-    }
-    // docs/security-audit.md §1.5: without this, every restart opens a
-    // window of up to kRevocationPollInterval where a session revoked
-    // before the restart is valid again, since revocation_cache_ starts
-    // empty and only the *next* interval tick would repopulate it.
-    // Mirrors hydrateGuildCatalog()'s immediate-call pattern above.
-    pollRevocationCache();
-    last_revocation_poll_ = std::chrono::steady_clock::now();
+    runStartup();
 
     while (running_) {
         // #120: every status but Accepted means "no new connection this
@@ -156,112 +137,95 @@ void Server::start() {
                 continue;
             }
 
-            for (const auto& frame : frames) {
-                protocol::Message message;
-
-                try {
-                    message = protocol::parse_message(frame);
-                } catch (const std::exception& e) {
-                    std::cerr << "Parse error (fd=" << fd << "): " << e.what() << std::endl;
-                    continue;
-                }
-
-                std::vector<protocol::Message> responses;
-                try {
-                    responses = dispatcher_.dispatch(message, fd);
-                } catch (const std::exception& e) {
-                    std::cerr << "Dispatch error (fd=" << fd << "): " << e.what() << std::endl;
-                    protocol::Message error = protocol::make_error_message(
-                        "PROTOCOL_VIOLATION", "Unknown message type: " + message.type);
-                    protocol::tag_error_with_request_type(error, message.type);
-                    sendMessage(fd, error);
-                    continue;
-                }
-
-                // docs/guilds/social-presence-design.md §1.9/§6 step 5: a handler
-                // may now return more than one Message (different
-                // recipients, different payloads) — each is delivered
-                // independently by its own scope, same switch as before,
-                // just run once per element instead of once total.
-                bool identified = false;
-                for (const auto& response : responses) {
-                    switch (response.scope) {
-                    case protocol::Scope::BROADCAST:
-                        broadcast(response);
-                        break;
-
-                    case protocol::Scope::DIRECT:
-                        sendMessage(fd, response);
-                        break;
-
-                    case protocol::Scope::TARGETED:
-                        for (int target_fd : response.target_fds) {
-                            sendMessage(target_fd, response);
-                        }
-                        break;
-                    }
-
-                    if (response.type == "IDENTIFIED") {
-                        identified = true;
-                    }
-                }
-
-                // IDENTIFY hardening (B2): presence is no longer
-                // incremented here — it's deferred until this connection's
-                // async post-IDENTIFY load actually succeeds
-                // (processHydrationResults(), below the connections_ loop),
-                // since the PRESENCE_UPDATE broadcast needs a real
-                // blocked_user_ids to exclude correctly, not the empty
-                // default a freshly-created Session starts with. This is
-                // also why removeSessionTrackingPresence() no longer
-                // assumes "has a user_id" implies "incremented presence."
-                if (message.type == "IDENTIFY" && identified) {
-                    session::Session* session = session_manager_.getSession(fd);
-                    if (session && hydration_worker_) {
-                        util::logPresenceDebug("identify success fd=" + std::to_string(fd) +
-                                               " user_id=" + session->user_id +
-                                               " (hydration enqueued)");
-                        hydration_worker_->enqueue({fd, session->user_id, session->app_session_id});
-                    } else if (session) {
-                        // No internal API client configured at all (unlike
-                        // "configured but the load is still in flight") —
-                        // there is nothing to wait for, so there is nothing
-                        // to gate on. Proceed exactly as IDENTIFY did before
-                        // B2: vacuously ready, presence increments
-                        // immediately. This is the path every test that
-                        // exercises IDENTIFY without setInternalApiClient()
-                        // takes, same as it always has.
-                        session->session_context_ready = true;
-                        util::logPresenceDebug("identify success fd=" + std::to_string(fd) +
-                                               " user_id=" + session->user_id +
-                                               " (no internal API client; proceeding "
-                                               "synchronously)");
-                        if (session_manager_.incrementPresence(session->user_id)) {
-                            broadcastExcluding(
-                                makePresenceUpdate(session->user_id, true),
-                                computePresenceExclusionFds(session->blocked_user_ids));
-                        }
-                    }
-                }
-            }
+            processFrames(fd, frames);
             ++it;
         }
 
-        processHydrationResults();
-
-        // design doc §9: pull-based revocation cache, polled on an interval
-        // rather than a network call per IDENTIFY. Also sweeps already-
-        // connected sessions so an explicit revocation disconnects them
-        // within one poll interval, not just blocks *new* identifies.
-        const auto now = std::chrono::steady_clock::now();
-        if (now - last_revocation_poll_ >= kRevocationPollInterval) {
-            pollRevocationCache();
-            last_revocation_poll_ = now;
-        }
+        runPeriodicWork();
 
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
+    runShutdown();
+}
+
+void Server::runStartup() {
+    listener_.start();
+    running_ = true;
+    std::cout << "CIG Nexus Server starting on port " << port_ << std::endl;
+
+    hydrateGuildCatalog();
+    hydrateMessageSequences();
+    if (message_worker_) {
+        message_worker_->start();
+    }
+    if (hydration_worker_) {
+        hydration_worker_->start();
+    }
+    // docs/security-audit.md §1.5: without this, every restart opens a
+    // window of up to kRevocationPollInterval where a session revoked
+    // before the restart is valid again, since revocation_cache_ starts
+    // empty and only the *next* interval tick would repopulate it.
+    // Mirrors hydrateGuildCatalog()'s immediate-call pattern above.
+    pollRevocationCache();
+    last_revocation_poll_ = std::chrono::steady_clock::now();
+}
+
+void Server::processFrames(int fd, const std::vector<std::vector<uint8_t>>& frames) {
+    for (const auto& frame : frames) {
+        protocol::Message message;
+
+        try {
+            message = protocol::parse_message(frame);
+        } catch (const std::exception& e) {
+            std::cerr << "Parse error (fd=" << fd << "): " << e.what() << std::endl;
+            continue;
+        }
+
+        std::vector<protocol::Message> responses;
+        try {
+            responses = dispatcher_.dispatch(message, fd);
+        } catch (const std::exception& e) {
+            std::cerr << "Dispatch error (fd=" << fd << "): " << e.what() << std::endl;
+            protocol::Message error = protocol::make_error_message(
+                "PROTOCOL_VIOLATION", "Unknown message type: " + message.type);
+            protocol::tag_error_with_request_type(error, message.type);
+            sendMessage(fd, error);
+            continue;
+        }
+
+        const bool identified = deliverResponses(fd, responses);
+
+        // IDENTIFY hardening (B2): presence is no longer
+        // incremented here — it's deferred until this connection's
+        // async post-IDENTIFY load actually succeeds
+        // (processHydrationResults(), below the connections_ loop),
+        // since the PRESENCE_UPDATE broadcast needs a real
+        // blocked_user_ids to exclude correctly, not the empty
+        // default a freshly-created Session starts with. This is
+        // also why removeSessionTrackingPresence() no longer
+        // assumes "has a user_id" implies "incremented presence."
+        if (message.type == "IDENTIFY" && identified) {
+            completeIdentify(fd);
+        }
+    }
+}
+
+void Server::runPeriodicWork() {
+    processHydrationResults();
+
+    // design doc §9: pull-based revocation cache, polled on an interval
+    // rather than a network call per IDENTIFY. Also sweeps already-
+    // connected sessions so an explicit revocation disconnects them
+    // within one poll interval, not just blocks *new* identifies.
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_revocation_poll_ >= kRevocationPollInterval) {
+        pollRevocationCache();
+        last_revocation_poll_ = now;
+    }
+}
+
+void Server::runShutdown() {
     if (message_worker_) {
         message_worker_->stop();
     }

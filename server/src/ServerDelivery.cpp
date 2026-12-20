@@ -74,3 +74,35 @@ void Server::broadcastExcluding(const protocol::Message& message,
         (void)sendMessage(fd, message);
     }
 }
+
+bool Server::deliverResponses(int fd, const std::vector<protocol::Message>& responses) {
+    // docs/guilds/social-presence-design.md §1.9/§6 step 5: a handler
+    // may now return more than one Message (different
+    // recipients, different payloads) — each is delivered
+    // independently by its own scope, same switch as before,
+    // just run once per element instead of once total.
+    bool identified = false;
+    for (const auto& response : responses) {
+        switch (response.scope) {
+        case protocol::Scope::BROADCAST:
+            broadcast(response);
+            break;
+
+        case protocol::Scope::DIRECT:
+            sendMessage(fd, response);
+            break;
+
+        case protocol::Scope::TARGETED:
+            for (int target_fd : response.target_fds) {
+                sendMessage(target_fd, response);
+            }
+            break;
+        }
+
+        if (response.type == "IDENTIFIED") {
+            identified = true;
+        }
+    }
+
+    return identified;
+}
