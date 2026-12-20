@@ -245,6 +245,7 @@ If the spec and the code disagree, the spec is intentional — treat it as a bug
 |---|---|---|
 | `docs/architecture/overview.md` | Full system design: service responsibilities, data flow, message routing, design principles | Before adding a new service or changing where validation/routing lives |
 | `docs/architecture/gateway-transport.md` | Gateway transport contract: WebSocket side, TCP side, forwarding rules, lifecycle | Before touching gateway framing, connection handling, or the browser↔server message path |
+| `docs/architecture/review-2026-12.md` | Outside-in architecture review: comparison with common chat architectures and patterns, ranked findings, and the decision to fix the server I/O model incrementally (Trajectory 1) | Before changing the event loop, outbound delivery, internal API call paths, or gateway connection handling |
 | `docs/auth/discord-design.md` | Discord OAuth2 + Postgres persistence design record | Before touching auth, sessions, or the internal API between the C++ server and Next.js |
 | `docs/guilds/design.md` | Guilds/channels feature design record | Before touching guild/channel protocol handlers or the write-through cache |
 | `docs/guilds/social-presence-design.md` | Guild invites, visibility, roster/roles, presence, message persistence design record | Before touching invites, join requests, roles/roster, presence, or message persistence/history |
