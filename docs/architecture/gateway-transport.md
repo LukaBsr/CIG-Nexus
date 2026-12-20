@@ -19,6 +19,9 @@ The gateway remains transport-only:
 - one WebSocket connection maps to one TCP connection
 - the TCP connection is opened when the WebSocket client connects
 - if either side closes, the gateway closes the other side
+- the gateway pings every WebSocket every 30 s; a connection that has not
+  answered the previous ping is terminated (and its TCP side closed), so
+  half-open connections do not keep a server session alive
 
 ## WebSocket Side
 
@@ -82,6 +85,19 @@ The gateway encodes outgoing frames and extracts incoming frames using the same 
 - payload contents are not modified by the gateway
 - message ordering is preserved
 
+Transport limits (the frame format cannot carry these, so the gateway
+rejects them itself; it does not inspect payload contents):
+
+| Condition | Gateway behavior |
+|---|---|
+| Empty WebSocket message | close that WebSocket with code `1007`, close its TCP side |
+| WebSocket message over 1 MiB (`MAX_FRAME_SIZE`) | rejected by `ws` (`maxPayload`) with close code `1009`, TCP side closed |
+| Unexpected error while forwarding to TCP | close that WebSocket with code `1011` |
+| Invalid length prefix from the TCP server (zero or over 1 MiB) | destroy that TCP connection, which closes its WebSocket |
+
+Each of these affects only the connection concerned; the gateway process
+keeps serving every other connection.
+
 ## Lifecycle
 
 For each browser connection:
@@ -95,6 +111,8 @@ For each browser connection:
    [../../shared/protocol/README.md](../../shared/protocol/README.md)) are
    forwarded back to the browser.
 6. If one side closes or errors, the gateway closes the other side.
+7. If the browser stops answering heartbeat pings, the gateway terminates
+   the WebSocket and closes the TCP connection.
 
 ## Gateway Error Message
 

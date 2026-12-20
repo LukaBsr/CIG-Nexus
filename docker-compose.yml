@@ -2,6 +2,7 @@ services:
 
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -16,6 +17,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -39,6 +41,7 @@ services:
   # already unavoidably exposed to.
   web:
     build: ./web
+    restart: unless-stopped
     ports:
       - "3000:3000"
       # 3001 (INTERNAL_PORT) is deliberately NOT published here — the
@@ -96,6 +99,7 @@ services:
   # empty cache on a cold `docker compose up`.
   server:
     build: ./server
+    restart: unless-stopped
     ports:
       - "4242:4242"
     environment:
@@ -121,6 +125,7 @@ services:
 
   gateway:
     build: ./gateway
+    restart: unless-stopped
     ports:
       - "8080:8080"
     environment:

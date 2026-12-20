@@ -31,7 +31,18 @@ export class TcpClient {
 
 			socket.on("data", (chunk) => {
 				this.buffer = Buffer.concat([this.buffer, chunk]);
-				const { frames, remaining } = extractFrames(this.buffer);
+				let extracted: ReturnType<typeof extractFrames>;
+				try {
+					extracted = extractFrames(this.buffer);
+				} catch (error) {
+					// A bad length prefix means the stream can no longer be framed:
+					// drop this connection (the close callback closes the browser side)
+					// instead of letting the exception take down the whole process.
+					console.error("Invalid frame from TCP server, closing connection:", error);
+					socket.destroy();
+					return;
+				}
+				const { frames, remaining } = extracted;
 				this.buffer = remaining;
 
 				if (this.messageCallback) {

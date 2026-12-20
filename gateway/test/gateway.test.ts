@@ -4,8 +4,8 @@ import { after, before, describe, it } from "node:test";
 
 import WebSocket, { WebSocketServer } from "ws";
 
-import { encodeFrame, extractFrames } from "../src/protocol/frame";
-import { WsServer } from "../src/ws/WsServer";
+import { encodeFrame, extractFrames, MAX_FRAME_SIZE } from "../src/protocol/frame";
+import { CLOSE_EMPTY_MESSAGE, CLOSE_MESSAGE_TOO_BIG, WsServer } from "../src/ws/WsServer";
 
 // A stand-in for the C++ server: speaks the 4-byte-framed TCP protocol,
 // records every payload it receives, and can push a payload back.
@@ -66,6 +66,28 @@ function closed(ws: WebSocket): Promise<void> {
     }
     ws.once("close", () => resolve());
   });
+}
+
+function closeCode(ws: WebSocket): Promise<number> {
+  return new Promise((resolve) => {
+    ws.once("close", (code) => resolve(code));
+  });
+}
+
+async function startGateway(
+  tcpPort: number,
+  heartbeatIntervalMs?: number
+): Promise<{ gateway: WebSocketServer; wsPort: number }> {
+  const gateway = new WsServer({ wsPort: 0, tcpHost: "127.0.0.1", tcpPort, heartbeatIntervalMs }).start();
+  await new Promise<void>((resolve) => gateway.once("listening", () => resolve()));
+  return { gateway, wsPort: (gateway.address() as net.AddressInfo).port };
+}
+
+async function stopGateway(gateway: WebSocketServer): Promise<void> {
+  for (const client of gateway.clients) {
+    client.terminate();
+  }
+  await new Promise<void>((resolve) => gateway.close(() => resolve()));
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -176,5 +198,132 @@ describe("gateway when the TCP server is unreachable", () => {
     await wsClosed;
 
     await new Promise<void>((resolve) => gateway.close(() => resolve()));
+  });
+});
+
+// Regressions for #111: before it, an empty or oversized browser message, or a
+// bad length prefix from the server, threw inside an event listener and took
+// the whole gateway process down.
+describe("gateway transport limits", () => {
+  let tcp: FakeTcpServer;
+  let gateway: WebSocketServer;
+  let wsPort: number;
+
+  before(async () => {
+    tcp = new FakeTcpServer();
+    const tcpPort = await tcp.listen();
+    ({ gateway, wsPort } = await startGateway(tcpPort));
+  });
+
+  after(async () => {
+    await stopGateway(gateway);
+    await tcp.close();
+  });
+
+  // Proves the process survived: a fresh connection still round-trips.
+  async function assertGatewayStillForwards(): Promise<void> {
+    tcp.received.length = 0;
+    const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`);
+    await opened(ws);
+    ws.send('{"type":"HELLO"}');
+    await waitFor(() => tcp.received.length === 1);
+    assert.equal(tcp.received[0], '{"type":"HELLO"}');
+    ws.close();
+    await closed(ws);
+  }
+
+  it("closes only that connection, with 1007, on an empty message", async () => {
+    tcp.received.length = 0;
+    const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`);
+    await opened(ws);
+    const code = closeCode(ws);
+
+    ws.send("");
+
+    assert.equal(await code, CLOSE_EMPTY_MESSAGE);
+    assert.equal(tcp.received.length, 0);
+    await assertGatewayStillForwards();
+  });
+
+  it("closes only that connection, with 1009, on a message over the frame cap", async () => {
+    tcp.received.length = 0;
+    const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`);
+    ws.on("error", () => {});
+    await opened(ws);
+    const code = closeCode(ws);
+
+    ws.send("a".repeat(MAX_FRAME_SIZE + 1));
+
+    assert.equal(await code, CLOSE_MESSAGE_TOO_BIG);
+    assert.equal(tcp.received.length, 0);
+    await assertGatewayStillForwards();
+  });
+
+  it("forwards a message of exactly the frame cap", async () => {
+    tcp.received.length = 0;
+    const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`);
+    await opened(ws);
+
+    ws.send("a".repeat(MAX_FRAME_SIZE));
+
+    await waitFor(() => tcp.received.length === 1);
+    assert.equal(tcp.received[0].length, MAX_FRAME_SIZE);
+    ws.close();
+    await closed(ws);
+  });
+
+  it("closes the browser side when the server sends an invalid length prefix", async () => {
+    const socketsBefore = tcp.sockets.length;
+    const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`);
+    await opened(ws);
+    await waitFor(() => tcp.sockets.length === socketsBefore + 1);
+
+    // A zero length can never be framed; the stream is unrecoverable.
+    tcp.sockets[tcp.sockets.length - 1].write(Buffer.from([0, 0, 0, 0]));
+
+    await closed(ws);
+    await assertGatewayStillForwards();
+  });
+});
+
+describe("gateway heartbeat", () => {
+  let tcp: FakeTcpServer;
+  let gateway: WebSocketServer;
+  let wsPort: number;
+
+  before(async () => {
+    tcp = new FakeTcpServer();
+    const tcpPort = await tcp.listen();
+    ({ gateway, wsPort } = await startGateway(tcpPort, 50));
+  });
+
+  after(async () => {
+    await stopGateway(gateway);
+    await tcp.close();
+  });
+
+  it("terminates a connection that stops answering pings, and its TCP side", async () => {
+    const socketsBefore = tcp.sockets.length;
+    // autoPong: false simulates a half-open peer that never answers.
+    const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`, { autoPong: false });
+    await opened(ws);
+    await waitFor(() => tcp.sockets.length === socketsBefore + 1);
+    const tcpSide = tcp.sockets[tcp.sockets.length - 1];
+    const tcpClosed = new Promise<void>((resolve) => tcpSide.once("close", () => resolve()));
+
+    await closed(ws);
+    await tcpClosed;
+  });
+
+  it("keeps a connection that answers pings", async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${wsPort}`);
+    await opened(ws);
+
+    // Several heartbeat intervals.
+    await new Promise((r) => setTimeout(r, 300));
+
+    assert.equal(ws.readyState, WebSocket.OPEN);
+    ws.close();
+    await closed(ws);
   });
 });

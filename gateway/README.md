@@ -14,6 +14,8 @@ It does:
 - decode incoming TCP frames
 - forward messages between browser and server
 - close both sides when either side disconnects
+- ping every WebSocket every 30 s and terminate connections that stop answering
+- close only the offending connection on a message the frame format cannot carry (empty: `1007`, over 1 MiB: `1009`) or an invalid frame from the server
 
 It does not:
 
