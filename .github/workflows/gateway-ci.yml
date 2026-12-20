@@ -16,13 +16,13 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # 24: matches gateway/Dockerfile's node:24-alpine base image. Node 18
       # reached end-of-life in April 2025; the gateway is the one service
       # that directly faces browser-supplied input.
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
