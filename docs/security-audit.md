@@ -349,9 +349,40 @@ correct state here.**
 
 ### 2.5 Dependency vulnerabilities
 
-**Last exposure review: 2026-09-22** — the date exposure was last actually
+**Last exposure review: 2026-12-20**: the date exposure was last actually
 traced against the code, not just the date `npm audit` was last run (see
 below on why those two things need to be tracked separately).
+
+**Update 2026-12-20 (Dependabot enabled, `fix/web-deps-security`):** after
+two months without a refresh, `npm audit` on `main` read 22 for `web/` (3
+critical, 1 high, 18 moderate) and 1 high for `gateway/`. Traced:
+
+- `next` 16.3.8, critical: unauthenticated RCE in the Image Optimization
+  API with SVG input (`GHSA-2464-fhr4-w9xw`) and a Server Actions DoS
+  (`GHSA-p3m5-59mp-jv5r`). Not reachable here: `next/image` is no longer
+  imported anywhere (`components/Mark.tsx` replaced the last usages with an
+  inline SVG), `next.config.ts` is still the empty stub (no
+  `dangerouslyAllowSVG`, no remote patterns), and there are still no
+  `"use server"` actions. Fixed anyway by moving to `next@16.5.3`. Note
+  that Next 16 builds with Turbopack by default, so the "no `--turbo` flag"
+  point below no longer narrows the Turbopack-specific advisories.
+- `vite` 8.3.x (critical, dev-server RCE) and `cross-spawn` 7.0.x
+  (critical, Windows-only argument injection): dev/test tooling only
+  (Vitest, ESLint, testcontainers), never in the runtime image. Fixed.
+- `zod` < 4.6.6 (high, memory exhaustion): transitive only, nothing in
+  `app/` or `lib/` imports it. Fixed.
+- `protobufjs`, `glob`, `minimatch`, `semver`, `typescript-eslint`,
+  `archiver`/`zip-stream` (moderate): dev/test tooling. Fixed.
+- `gateway/` `ws` < 8.22.3 (high, memory exhaustion via unbounded
+  automatic pong responses, `GHSA-37g9-w4hg-h9qr`): **reachable**, the
+  gateway's `WsServer` accepts any browser connection. Fixed by Dependabot
+  PR #83 (`ws@8.23.0`).
+
+After the fix, `web/` reads 4 moderate, all the `drizzle-kit` ->
+`@esbuild-kit` -> `esbuild` chain already traced below as unreachable (its
+only fix downgrades `drizzle-kit` to 0.18). Dependabot alerts and security
+updates are now on, with `.github/dependabot.yml` grouping updates per
+directory, so this section should no longer drift silently.
 
 **`web/` — `npm audit`:** counts drift over time even with an unchanged
 lockfile, since `npm audit` resolves against the live GitHub Advisory
