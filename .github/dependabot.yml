@@ -1,0 +1,88 @@
+# Dependabot version updates.
+#
+# Security updates (PRs for open advisories) are a repository setting,
+# not configured here: Settings -> Advanced Security -> Dependabot security
+# updates. They reuse the groups and labels below.
+#
+# Minor and patch bumps are grouped into one PR per ecosystem and directory
+# so a quiet week produces a handful of PRs, not dozens. Major bumps stay
+# separate so each can be reviewed on its own.
+#
+# The C++ server's dependencies (nlohmann/json, Catch2) come in through
+# CMake FetchContent, which Dependabot does not support: they are tracked by
+# hand in server/CMakeLists.txt and server/tests/CMakeLists.txt.
+
+version: 2
+
+updates:
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Paris"
+    open-pull-requests-limit: 10
+    labels: ["dependencies", "area: web"]
+    commit-message:
+      prefix: "chore(web)"
+    groups:
+      web-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+      web-security:
+        applies-to: security-updates
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "npm"
+    directory: "/gateway"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Paris"
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "area: gateway"]
+    commit-message:
+      prefix: "chore(gateway)"
+    groups:
+      gateway-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+      gateway-security:
+        applies-to: security-updates
+        update-types: ["minor", "patch"]
+
+  # Base images. Node majors are chosen deliberately (gateway on 24, web on
+  # 22 for now) and the server builder on Ubuntu 22.04, so major bumps are
+  # ignored here and done by hand.
+  - package-ecosystem: "docker"
+    directories: ["/web", "/gateway", "/server"]
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Paris"
+    labels: ["dependencies", "area: docker"]
+    commit-message:
+      prefix: "chore(docker)"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      docker-base-images:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "Europe/Paris"
+    labels: ["dependencies", "area: ci"]
+    commit-message:
+      prefix: "ci"
+    groups:
+      github-actions:
+        patterns: ["*"]

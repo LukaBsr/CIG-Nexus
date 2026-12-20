@@ -43,6 +43,7 @@
 - Two avatar-sizing fixes: in the message list, the avatar (was 28px) now matches the author/timestamp + body text block it sits beside (40px for one line), and no longer carries a small top-margin nudge that offset it from the text block's own top. In the member list, the avatar is 32px (was 20px) and the rank badge is `text-xs` (12px, was the 10px below the charter's own floor); the name stays `text-sm` (it's a label, not reading text) and the sidebar width is unchanged
 
 **Docs & CI**
+- Dependabot version updates (`.github/dependabot.yml`): weekly grouped minor/patch PRs for `web/` and `gateway/` npm dependencies, the three Dockerfiles' base images (major bumps ignored, done by hand) and GitHub Actions; security-update PRs grouped the same way
 - Brand and design system charter v0.4 (`docs/design/brand-guidelines.md`): describes `main` after PR #70 — the transparent logo mark and 16px chat/input text are now as-built — corrects the author-name size in a chat message to 12px (not 14px, as earlier drafts said), and adds a light-theme readiness plan (§5.4)
 - Documented the OpenSSL/libcurl build prerequisites for non-Docker server builds (#28)
 - `docs/security-audit.md` §2.5 re-traced against real `npm audit` output; new weekly Dependency Advisory Watch workflow that files an issue only when a high/critical advisory ID appears or disappears (#29)
