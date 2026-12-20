@@ -174,6 +174,8 @@ TCP framing is shared across all non-browser server communication:
 - 4-byte big-endian unsigned payload size
 - JSON payload bytes immediately after the size prefix
 - maximum frame size currently enforced at `1 MiB`
+- a zero or over-`1 MiB` size prefix closes that one connection; the server
+  keeps serving every other client (#117)
 
 The browser side uses plain WebSocket text messages carrying JSON.
 

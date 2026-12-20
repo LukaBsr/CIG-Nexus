@@ -321,6 +321,51 @@ TEST_CASE("Server survives broadcasting to a connection reset by its peer") {
 }
 
 // ----------------------------------------------------------------------------
+// #117: FrameDecoder throws on a zero or larger-than-1-MiB length prefix. That
+// exception used to escape Server::start() and end the process for every
+// user. Now only the offending connection is closed; everyone else stays on.
+// ----------------------------------------------------------------------------
+
+TEST_CASE("Server closes only the connection that sends an invalid frame size") {
+    test_helpers::TestRsaKeyPair keys;
+    Server server(0);
+    server.configureAuth(keys.publicKeyPem(), test_helpers::kTestIssuer);
+
+    std::thread t([&server] { server.start(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    int fd_good = tcp_connect(server.bound_port());
+    REQUIRE(fd_good >= 0);
+    send_framed(fd_good, R"({"type":"HELLO","version":"0.1","client":"web"})");
+    REQUIRE(!recv_framed(fd_good).empty()); // WELCOME
+    send_framed(fd_good, R"({"type":"IDENTIFY","session_token":")" +
+                             make_session_token(keys.key, "u_alice", "alice") + R"("})");
+    REQUIRE(!recv_framed(fd_good).empty()); // IDENTIFIED
+
+    int fd_bad = tcp_connect(server.bound_port());
+    REQUIRE(fd_bad >= 0);
+    const uint32_t zero_size = 0;
+    REQUIRE(::send(fd_bad, &zero_size, sizeof(zero_size), 0) == sizeof(zero_size));
+
+    // The server closes the offending socket: recv() sees EOF (0), not a
+    // timeout (-1) and not data.
+    char byte = 0;
+    const ssize_t bad_read = ::recv(fd_bad, &byte, 1, 0);
+
+    send_framed(fd_good, R"({"type":"HELLO","version":"0.1","client":"web"})");
+    std::string response = recv_framed(fd_good);
+
+    ::close(fd_bad);
+    ::close(fd_good);
+    server.stop();
+    t.join(); // would never be reached if the decoder error ended start()
+
+    REQUIRE(bad_read == 0);
+    REQUIRE(!response.empty());
+    REQUIRE(nlohmann::json::parse(response)["type"] == "WELCOME");
+}
+
+// ----------------------------------------------------------------------------
 // BROADCAST must reach identified sessions only. Server::broadcast() used to
 // iterate every open socket, so a WebSocket that never completed IDENTIFY
 // (no login, no session token) still received every lobby CHAT_MESSAGE and
