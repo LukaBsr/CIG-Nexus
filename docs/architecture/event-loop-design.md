@@ -16,6 +16,12 @@ defined here.
 
 All `file:line` citations are against `main` at `b17914d`.
 
+**2026-12-20:** [#120](https://github.com/LukaBsr/CIG-Nexus/issues/120)
+changed `TcpListener::accept()` error handling in today's polling loop:
+transient and resource errors no longer stop the server, only a broken
+listener still throws. §1.2's description of `accept()` predates it; §2.3.1
+is the contract the new loop keeps.
+
 ---
 
 ## 1. Current behavior
@@ -258,15 +264,37 @@ when the fd has been duplicated and adds nothing here.
 `EAGAIN` or `kMaxAcceptsPerWakeup` (64), so a reconnect storm is absorbed
 in milliseconds instead of at ten per second (finding 3). `accept4` with
 `SOCK_NONBLOCK` replaces the `fcntl` pair at `TcpListener.cpp:126-136`;
-`enableKeepalive()` is unchanged. Error handling changes from "throw"
-(`TcpListener.cpp:118-123`) to:
+`enableKeepalive()` is unchanged. Error handling is §2.3.1.
 
-- `EAGAIN`, `EINTR`, `ECONNABORTED`, `EPROTO`: stop or retry the burst, not
-  fatal;
-- `EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`: log once, remove `EPOLLIN` from
-  the listener and set a 100 ms timer (§4) to re-arm it. With LT, leaving
-  it armed would spin the loop at 100% CPU while the backlog is non-empty;
-- anything else: still fatal (programming error), as today.
+### 2.3.1 Accept errors
+
+#120 already classifies `accept()` errors in today's polling loop, and the
+epoll loop keeps that classification unchanged: `classifyAcceptErrno()`
+in `TcpListener.cpp` stays the single place that decides, and
+`TcpListener::accept()` keeps returning an `AcceptResult` (it switches to
+`accept4()` internally, nothing else changes). `acceptBurst()` loops on
+`accept()` and switches on the status:
+
+| Status | errno | Today's loop | `acceptBurst()` |
+|---|---|---|---|
+| `Accepted` | none | register the connection | register it, continue the burst |
+| `NoPending` | `EAGAIN`, `EWOULDBLOCK` | nothing this tick | end the burst |
+| `Transient` | `ECONNABORTED`, `EINTR`, `EPROTO` | nothing this tick, not logged | continue the burst (the next pending connection may be fine) |
+| `ResourceExhausted` | `EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM` | one log line per second at most, retried next tick | end the burst and back off (below) |
+| (throws) | anything else: `EBADF`, `EINVAL`, `ENOTSOCK`, `EFAULT`, ... | ends `start()`: the listener itself is broken | same |
+
+**Back off on `ResourceExhausted`, do not spin.** When `accept()` fails
+with `EMFILE` or `ENFILE`, the connection stays in the backlog, so the
+listener stays readable. Under level-triggered epoll (§2.2) the next
+`epoll_wait` returns immediately with the same event, and the loop would
+spin at 100% CPU for as long as the descriptor shortage lasts. Today's
+loop does not have this problem only because it sleeps 100 ms per tick.
+The new loop must therefore disarm the listener (`EPOLL_CTL_MOD` without
+`EPOLLIN`) and schedule a one-shot timer (§4, 100 ms) that re-arms it.
+`ENOBUFS` and `ENOMEM` take the same path: retrying immediately does not
+free kernel memory either. Existing connections keep being served during
+the back-off. The 1 s log throttle (`AcceptErrorLogThrottle`) is kept as
+is, so a long shortage still logs once a second, not once per re-arm.
 
 ### 2.4 Connection events
 
@@ -750,7 +778,7 @@ on its own. Behavior-preserving steps first.
 | 4 | `docs(protocol): document slow-consumer disconnect` (spec Behavior Note, §3.4) | none (spec only) | none |
 | 5 | `fix(server): readiness-based epoll loop with buffered outbound writes` | yes: fixes findings 2, 3 and 5 | §7.2 tests 1, 2, 3, 5, 6, 7 |
 | 6 | `feat(server): pause reads above the outbound high watermark` (§3.3) | yes | §7.2 test 4 |
-| 7 | `chore(server): cleanup` (refresh the stale tick-order comment at `Server.lifecycle.test.cpp:268-325` and `Server.hpp:129-131`, drop `TcpListener::accept()` if unused) | none | none |
+| 7 | `chore(server): cleanup` (refresh the stale tick-order comment at `Server.lifecycle.test.cpp:268-325` and `Server.hpp:129-131`) | none | none |
 
 Why PR 5 is not split further: the loop and the buffer only make sense
 together. An epoll loop with unbuffered writes keeps finding 2 and adds
