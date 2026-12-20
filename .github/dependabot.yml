@@ -26,6 +26,11 @@ updates:
     labels: ["dependencies", "area: web"]
     commit-message:
       prefix: "chore(web)"
+    # @types/node must match the Node major the service runs on (web: 22,
+    # gateway: 24), so its majors are bumped by hand with the runtime.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       web-minor-patch:
         applies-to: version-updates
@@ -45,6 +50,11 @@ updates:
     labels: ["dependencies", "area: gateway"]
     commit-message:
       prefix: "chore(gateway)"
+    # @types/node must match the Node major the service runs on (web: 22,
+    # gateway: 24), so its majors are bumped by hand with the runtime.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       gateway-minor-patch:
         applies-to: version-updates
@@ -69,6 +79,10 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Ubuntu tags are not semver: 22.04 -> 22.10 looks like a minor bump
+      # but moves to a short-lived, now unsupported release. The server
+      # stays on an LTS (22.04 today) and LTS moves are done by hand.
+      - dependency-name: "ubuntu"
     groups:
       docker-base-images:
         update-types: ["minor", "patch"]
