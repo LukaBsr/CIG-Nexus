@@ -1,58 +1,53 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for AI coding agents working in this repository. It holds what the
+code alone does not tell you: commands with their pitfalls, hard
+constraints, and working conventions. Architecture and design live in
+`docs/` (see [Reference documentation](#reference-documentation)); read
+the relevant doc instead of relying on a summary here.
 
-## Project Overview
+## Project
 
-CIG-Nexus is a real-time chat platform with three runtime services:
+CIG-Nexus is a real-time chat platform with three services:
 
-- **Web** (`web/`) — Next.js 16 / React 19 frontend, App Router, Tailwind CSS
-- **Gateway** (`gateway/`) — TypeScript Node.js WebSocket-to-TCP bridge (transport-only, no business logic)
-- **Server** (`server/`) — C++20 TCP backend, CMake build, Catch2 tests
+- **`web/`**: Next.js 16 / React 19 (App Router, Tailwind CSS). The UI, the
+  public HTTP API (`app/api/`), and the only component with Postgres and
+  Redis access, exposed to the server through `app/internal/` (`/internal/*`).
+- **`gateway/`**: TypeScript WebSocket-to-TCP bridge, one TCP connection per
+  browser WebSocket.
+- **`server/`**: C++20 TCP server (CMake, Catch2). Protocol validation,
+  sessions, presence, routing and fan-out. Never touches Postgres directly.
+
+`desktop/` exists but is not the active development path.
 
 ## Commands
 
-### Full Stack (Docker)
+### Full stack
 
 ```bash
-docker compose up --build
+docker compose up --build   # web :3000, gateway WS :8080, server TCP :4242
 ```
 
-Services: Web `localhost:3000`, Gateway WS `localhost:8080`, Server TCP `localhost:4242`.
+Generate the RS256 key pair under `secrets/` before the first `up`
+(see README); otherwise Docker creates `private.pem`/`public.pem` as
+root-owned directories. `.env` must contain every key from `.env.example`
+(the server exits at startup without `AUTH_JWT_EXPECTED_ISSUER`, for example).
 
 ### Server (C++)
 
 ```bash
 cd server && mkdir -p build && cd build && cmake .. && cmake --build .
-./cig-nexus-server          # runs on TCP port 4242
+./cig-nexus-server                        # TCP :4242
+ctest                                     # or ./tests/cig-nexus-tests
+./tests/cig-nexus-tests "[HelloHandler]"  # one Catch2 tag
 ```
 
-This builds the test suite too (`BUILD_TESTS` defaults to `ON`). To build
-just the app, skipping the test suite entirely:
+`BUILD_TESTS` defaults to `ON`; pass `-DBUILD_TESTS=OFF` to build the app
+only (the Dockerfile does).
 
-```bash
-cd server && mkdir -p build && cd build && cmake .. -DBUILD_TESTS=OFF && cmake --build .
-./cig-nexus-server          # runs on TCP port 4242
-```
-
-Run tests:
-
-```bash
-cd server/build && ctest
-# or to see output:
-./tests/cig-nexus-tests
-```
-
-Run a single test (Catch2):
-
-```bash
-./tests/cig-nexus-tests "[HelloHandler]"
-```
-
-Check formatting the way CI does. CI pins `clang-format==18.1.8`
-(`.github/workflows/server-ci.yml`); a different local version can disagree
-with it on existing lines, so install the pinned one in a venv rather than
-using a system `clang-format` or running `clang-format -i` with it:
+Formatting: CI pins `clang-format==18.1.8` and checks with `--Werror`. A
+different local version disagrees on existing lines, so use the pinned one
+in a venv and never run `clang-format -i` with a system binary:
 
 ```bash
 python3 -m venv .venv-clang-format && .venv-clang-format/bin/pip install clang-format==18.1.8
@@ -63,208 +58,135 @@ find server/include server/src server/tests -type f \( -name '*.hpp' -o -name '*
 ### Gateway (TypeScript)
 
 ```bash
-cd gateway && npm install && npm run build
+cd gateway && npm ci && npm run build
+npm test                                  # Node's built-in test runner
 WS_PORT=8080 TCP_HOST=localhost TCP_PORT=4242 npm start
 ```
 
 ### Web (Next.js)
 
 ```bash
-cd web && npm install && npm run dev   # dev server on port 3000
-npm run lint                           # ESLint
-npm run build                          # production build
-npm test                               # Vitest; needs a running Docker daemon (testcontainers starts Postgres/Redis and builds the web image)
+cd web && npm ci
+npm run dev     # :3000
+npm run lint
+npm run build
+npm test        # Vitest; needs a running Docker daemon (testcontainers: Postgres, Redis)
 ```
 
-## Architecture
+CI installs with `npm ci`, so `package-lock.json` must stay in sync with
+`package.json`.
 
-### Data Flow
+## Hard constraints
 
-```
-Browser (Next.js)
-    | WebSocket / JSON strings
-    v
-Gateway (Node.js + TypeScript)
-    | TCP / 4-byte big-endian framed JSON
-    v
-Server (C++)
-```
+- **The gateway is transport-only.** No validation, no business logic.
+  Transport-level limits (frame size, heartbeat, closing a broken
+  connection) are allowed.
+- **All protocol validation lives in the C++ server handlers.**
+- **The wire protocol spec is `shared/protocol/README.md`.** To add or change
+  a message type, update the spec first, then the server handlers, then
+  `gateway/src/protocol/frame.ts` if framing changes. If spec and code
+  disagree, the code is the bug.
+- **Wire casing:** inbound `Wire*` types stay snake_case; only
+  `web/hooks/useGatewayConnection.ts` maps them to camelCase
+  ([convention](docs/frontend-rebuild-plan.md#wire-message-casing-convention)).
+  Follow it for every new message type.
+- **Fail fast on configuration:** a missing env var is a startup error, not
+  a silent default.
+- Message routing scopes (`DIRECT`, `BROADCAST`, `TARGETED`) are specified
+  per message type in the spec's Behavior Notes, not here. `BROADCAST` never
+  reaches a socket that has not completed `IDENTIFY`.
 
-### TCP Framing
+## Working conventions
 
-All Server ↔ Gateway communication uses: `[uint32_t big-endian size][JSON payload]`. Max frame size is 1 MiB. The gateway's `src/protocol/frame.ts` handles encoding/decoding; the server's `FrameDecoder` handles the C++ side.
+### Issues and labels
 
-### Protocol Lifecycle
+Work is tracked in GitHub issues, one per change. Every issue and PR gets
+labels from each relevant family:
 
-Clients must follow this sequence:
-1. Connect → send `HELLO` → receive `WELCOME`
-2. Send `IDENTIFY` → receive `IDENTIFIED` (session is created here, not on connect)
-3. Send `CHAT_MESSAGE` → server validates, broadcasts enriched message to all clients
+- `type:` `bug`, `feature`, `docs`, `refactor`, `security`, `chore`
+- `area:` `web`, `gateway`, `server`, `protocol`, `docker`, `ci`
+- `priority:` `high`, `medium`, `low`
+- `status:` `needs-design` (a design note must be reviewed before any code),
+  `blocked`
+- `dependencies` for dependency updates
 
-Sessions are keyed by socket fd and held in memory only (no persistence across restarts).
+### Git
 
-### Message Routing
+- Never commit to `main`, never push to `main`. Feature branch, then PR,
+  then review.
+- Branch prefixes follow Conventional Commits, as in the history: `feat/`,
+  `fix/`, `docs/`, `chore/`, `infra/`, `refactor/`.
+- One concern per commit and per PR. Before pushing to an existing branch,
+  check it still has an open PR (a push to a merged branch is silently
+  orphaned).
+- **No AI attribution anywhere:** no co-author trailers, no "generated by"
+  lines in commits, PR descriptions, issues or comments. Commits are
+  authored by the repository owner.
 
-The server's `Message` type carries a `Scope` field:
-- `Scope::DIRECT` — response goes only to sender
-- `Scope::BROADCAST` — response goes to all identified connections (never to a socket that hasn't completed `IDENTIFY`)
-- `Scope::TARGETED` — response goes to an explicit fd list the handler computes (e.g. current guild members, connections with a channel active, or every connection identified as one `user_id`)
+### Docs before code
 
-Which message type uses which scope is specified authoritatively in `shared/protocol/README.md`'s Behavior Notes section — not restated here, to avoid two sources of truth drifting apart. A handler may return several `Message`s from one request (e.g. approving a join request notifies the approver and the approved user separately).
+Every significant change starts with a design note reviewed before
+implementation (`status: needs-design`). Before merging a feature or fix:
 
-### Server Layout
+1. If a design doc under `docs/` describes the changed behavior, update its
+   status banner (amend the "not built, or built differently" list, or add a
+   dated note).
+2. Add a `CHANGELOG.md` entry under `## Unreleased` in the matching
+   category (Fixes, Features, Security, Reliability, Changed, Docs & CI).
+   Pure refactors with no behavior change get no entry. A release section
+   lists only changes between the previous and the new version.
+3. Update this file if the change affects a command, constraint or
+   convention described here.
 
-```
-server/
-├── include/            # Headers: Server, TcpListener, Connection, auth/, guild/, http/, persistence/, protocol/, session/, util/
-├── src/
-│   ├── Server.cpp      # Server class core: construction/wiring, start() main loop, stop()
-│   ├── ServerRoutes.cpp  # Server::registerRoutes() — the message-type -> handler dispatch table
-│   ├── ServerDelivery.cpp  # Server socket delivery: sendMessage, broadcast, broadcastExcluding
-│   ├── ServerSessionLifecycle.cpp  # Presence transitions, removeSessionTrackingPresence, applying async hydration results
-│   ├── ServerBackgroundSync.cpp  # Startup hydration (guild catalog, message sequences) and the revocation poll/sweep
-│   ├── auth/           # JwtVerifier, RevocationCache — RS256 session-token verification
-│   ├── guild/           # GuildManager — guild/channel catalog write-through cache, role-rank predicates
-│   ├── http/            # CurlInternalApiClient (+ internal WireParsers) — calls to Next.js's /internal/* API (server never touches Postgres directly)
-│   ├── persistence/     # MessagePersistenceWorker — chat/channel message persistence
-│   ├── protocol/
-│   │   ├── handlers/   # BlockHandler, ChannelHandler, ChatHandler, DMHandler, DMReadStateHandler,
-│   │   │               # FriendHandler, GuildHandler, HelloHandler, IdentifyHandler, InviteHandler, JoinRequestHandler
-│   │   │               # (shared makeError/requireIdentified live in include/protocol/handlers/HandlerSupport.hpp)
-│   │   ├── MessageDispatcher.cpp
-│   │   └── MessageParser.cpp
-│   ├── session/         # SessionManager (per-fd sessions, presence counts), SessionHydrationWorker (async post-IDENTIFY load)
-│   └── util/            # FilePermissions (startup checks, e.g. private-key file mode), RateLimiter, DebugFlags
-└── tests/               # Catch2 tests mirroring src/: auth/, guild/, http/, integration/, persistence/, protocol/, session/, util/
-                         # (plus fixtures/ — frozen test data, e.g. the real-signer JWT fixture, not source-mirroring)
-```
+### Code organization
 
-### Web Layout
+One file, one responsibility; one function, one clear job. About 400 lines
+per file and 60 per function is a prompt to look, not a rule to split.
+Splits land as behavior-preserving moves first, one file or closely related
+group per PR, with the same tests green before and after (PRs #40 to #49
+are the worked example).
 
-```
-web/
-├── app/                 # Next.js App Router — page.tsx is the chat UI; api/ (OAuth/session/appearance
-│                        # routes) and internal/ (the Postgres-backed API the C++ server calls) live here too
-├── components/          # Extracted UI components (MessageList, FriendsView, GuildRail, SettingsModal, ProfileView, ...)
-├── hooks/
-│   └── useGatewayConnection.ts  # Owns the WS connection + protocol switch; wire snake_case -> camelCase boundary
-└── lib/
-    ├── gateway.ts       # WebSocket client wrapper, handles HELLO/IDENTIFY/CHAT_MESSAGE/... send helpers
-    ├── types.ts         # Wire* / camelCase type pairs and mappers
-    ├── auth/            # Session-token issuance/verification (web side)
-    ├── internal/        # Postgres access backing app/internal/* routes (catalog, friends, blocks, DMs, ...)
-    ├── dm/               # DM unread counts (pure state functions) + MARK_DM_READ scheduler
-    ├── settings/         # Settings modal section registry
-    ├── appearance/        # Theme tokens/registry
-    └── user/             # Profile display-name/avatar resolution (§4.5)
-```
+### Dependencies
 
-### Gateway Layout
+- Dependabot opens grouped weekly PRs (`.github/dependabot.yml`). Major
+  bumps get an issue labelled `status: needs-design` instead of a direct
+  merge. `@types/node` follows each service's Node major (web 22, gateway
+  24); Ubuntu base-image moves are manual.
+- Dependabot sometimes produces a `web/package-lock.json` that `npm ci`
+  rejects ("Missing: ... from lock file"). Close the PR and regenerate the
+  update locally.
+- Run `npm audit fix` and `npm update` with npm 11 (`npx npm@11 ...`): npm
+  10.9 crashes on this tree. Keep exact pins (`react`, `react-dom`,
+  `eslint-config-next`) exact.
+- Record traced exposure for new high/critical advisories in
+  `docs/security-audit.md` §2.5.
 
-```
-gateway/src/
-├── index.ts
-├── ws/WsServer.ts     # WebSocket server, creates one TcpClient per connection
-├── tcp/TcpClient.ts   # Wraps a single TCP socket with a receive buffer
-└── protocol/frame.ts  # Frame encode/decode
-```
+### Writing style
 
-## Key Constraints
+No em dash (U+2014) or en dash (U+2013) in code, comments, docs, commit
+messages or PR text. Use a comma, colon, parentheses or a period; write
+ranges as "2026-2027" or "#40 to #49".
 
-- The gateway must remain transport-only — no validation, no business logic.
-- All protocol validation lives in the C++ server handlers.
-- The web client sends `HELLO` on connect and `IDENTIFY` automatically after `WELCOME`.
-- `NEXT_PUBLIC_GATEWAY_URL` env var controls the WebSocket endpoint in the web client.
-- The desktop client (`desktop/`) exists in the repo but is not the active development path.
+## Reference documentation
 
-## Code Organization
-
-One file, one responsibility; one function, one clear thing it does. A
-file or function that mixes unrelated concerns should be split, even if
-short. Conversely, a long file with one coherent job (e.g. a protocol
-handler implementing several related message types, or a dispatch table)
-is not automatically a problem.
-
-A rough size guide — **~400 lines for files, ~60 lines for functions** —
-is a prompt to go look, not an automatic requirement to split. Below it,
-don't go hunting for splits that aren't needed; above it, check whether
-the size is one coherent job (fine) or several concerns sharing a file
-(split it). See PRs #40–#49 for how this gets applied in practice: an
-audited, ranked list of splits (pure moves first, real restructuring
-called out and staged separately), each verified behavior-preserving
-(same tests green before and after, evidence that moved code is
-unchanged) and landed as one file or one closely related group per PR.
-
-## Git Workflow
-
-- **Never commit directly to `main`.** All changes go through a feature branch and a pull request.
-- Branch naming: match the existing convention seen in commit history 
-  (e.g. `feat/`, `fix/`, `infra/` prefixes — mirrors Conventional Commits style 
-  already used in commit messages).
-- Create a new branch before making any code change: 
-  `git checkout -b fix/identify-payload-type` (example).
-- Do not merge or push to `main` — open a PR and leave it for review.
-
-## Documentation and Changelog Discipline
-
-Check this before merging a feature or fix PR, not just before starting
-one — it's easy to satisfy at the start and drift out of sync by the end:
-
-1. **Update the relevant design doc's status banner, if one exists.**
-   Most docs under `docs/*/design.md` (see the Reference Documentation
-   table below) carry a `**Status: implemented (vX.Y.0).**` banner with a
-   "not built, or built differently" list. If the PR changes behavior that
-   doc describes, the banner needs to reflect that — either by amending
-   the existing list or adding a dated note, not by leaving the doc
-   describing a version of the feature that no longer matches the code.
-2. **Append a `CHANGELOG.md` entry under `## Unreleased`**, in the
-   matching category (Fixes / Features / Security / Reliability / Docs &
-   CI). Pure internal refactors with no behavior change (a file split, a
-   rename, dead-code removal) are the deliberate exception — they don't
-   get an entry, matching every refactor PR in this project's history.
-3. **Update `CLAUDE.md` itself if the PR touches something this file
-   describes** — a layout tree, a command, a constraint, a convention.
-   `CLAUDE.md` describing stale layout or commands is exactly the kind of
-   drift this section exists to prevent.
-
-## Reference Documentation
-
-### shared/protocol/ — wire protocol source of truth
-
-`shared/protocol/README.md` is the canonical specification for every message type, field constraint, error code, and framing rule. When adding or changing a message type:
-
-1. Update `shared/protocol/README.md` first.
-2. Keep `server/src/protocol/handlers/` consistent with it (validation rules, field names, error codes).
-3. Keep `gateway/src/protocol/frame.ts` consistent with the framing rules (max size, byte order).
-
-If the spec and the code disagree, the spec is intentional — treat it as a bug in the code, not the doc.
-
-### docs/ — architecture and transport reference
-
-| File | What it covers | When to read it |
+| File | What it covers | Read it before |
 |---|---|---|
-| `docs/architecture/overview.md` | Full system design: service responsibilities, data flow, message routing, design principles | Before adding a new service or changing where validation/routing lives |
-| `docs/architecture/gateway-transport.md` | Gateway transport contract: WebSocket side, TCP side, forwarding rules, lifecycle | Before touching gateway framing, connection handling, or the browser↔server message path |
-| `docs/architecture/review-2026-12.md` | Outside-in architecture review: comparison with common chat architectures and patterns, ranked findings, and the decision to fix the server I/O model incrementally (Trajectory 1) | Before changing the event loop, outbound delivery, internal API call paths, or gateway connection handling |
-| `docs/auth/discord-design.md` | Discord OAuth2 + Postgres persistence design record | Before touching auth, sessions, or the internal API between the C++ server and Next.js |
-| `docs/guilds/design.md` | Guilds/channels feature design record | Before touching guild/channel protocol handlers or the write-through cache |
-| `docs/guilds/social-presence-design.md` | Guild invites, visibility, roster/roles, presence, message persistence design record | Before touching invites, join requests, roles/roster, presence, or message persistence/history |
-| `docs/settings/appearance-design.md` | Settings shell + theme system design record | Before touching the settings modal, theme tokens/registry, or appearance sync |
-| `docs/design/brand-guidelines.md` | Brand and design system: logo, color tokens, typography, theme catalog | Before touching colors, themes, typography, logo assets or adding a theme |
-| `docs/known-issues.md` | Living list of open issues, tradeoffs, and backlog decisions — not all "bugs" (currently: the presence connection-count leak, the IDENTIFY hydration retry-bound/reconnect-flow tradeoff, a local-resource-contention test flake, and the no-component-tests backlog item; resolved entries are kept below those) | Before touching `SessionManager` presence tracking, IDENTIFY hydration retry logic, or adding web UI tests |
-| `docs/social/friends-dms-design.md` | Friends, blocking, 1:1 DMs, and customizable profiles design record | Before touching friend requests/codes, blocking, direct messages, or the profile/settings-Profile-section work |
-| `docs/security-audit.md` | Standing security audit: verified findings, dependency-advisory exposure traces, open hardening items | Before touching auth, `/internal/*`, cookies, rate limiting, or dependency versions |
-| `docs/architecture-audit.md` | Repo-structure/docs-organization audit (mostly executed; kept as a record) | Before reorganizing docs or moving files |
-| `docs/ci-audit.md` | CI workflow audit (mostly executed; kept as a record) | Before changing `.github/workflows/` |
-| `CHANGELOG.md` | Per-release change history | When cutting a release or checking what shipped in a version |
+| `shared/protocol/README.md` | Wire protocol: every message type, field, error code, scope, framing rule | Touching any message type or handler |
+| `docs/architecture/overview.md` | System design: service responsibilities, data flow, routing, internal API | Adding a service or moving validation/routing |
+| `docs/architecture/gateway-transport.md` | Gateway transport contract: WebSocket side, TCP side, lifecycle | Touching gateway framing or connection handling |
+| `docs/architecture/review-2026-12.md` | Architecture review, ranked findings, decision to fix the server I/O model incrementally (Trajectory 1) | Changing the event loop, outbound delivery, internal API call paths, or gateway connection handling |
+| `docs/auth/discord-design.md` | Discord OAuth2, sessions, Postgres persistence, internal API | Touching auth, sessions, or `/internal/*` |
+| `docs/guilds/design.md` | Guilds and channels | Touching guild/channel handlers or the write-through cache |
+| `docs/guilds/social-presence-design.md` | Invites, join requests, roles, presence, message persistence | Touching those features or presence tracking |
+| `docs/social/friends-dms-design.md` | Friends, blocking, DMs, profiles | Touching those features |
+| `docs/settings/appearance-design.md` | Settings modal, theme system | Touching settings or theme tokens |
+| `docs/design/brand-guidelines.md` | Brand, color tokens, typography, theme catalog | Touching colors, themes, typography or logos |
+| `docs/known-issues.md` | Open issues, tradeoffs, backlog decisions | Touching presence tracking, IDENTIFY hydration, or adding web UI tests |
+| `docs/security-audit.md` | Verified findings, dependency exposure traces, hardening items | Touching auth, `/internal/*`, cookies, rate limiting, or dependency versions |
+| `docs/architecture-audit.md` | Repo structure audit (record) | Reorganizing docs or moving files |
+| `docs/ci-audit.md` | CI workflow audit (record) | Changing `.github/workflows/` |
+| `CHANGELOG.md` | Release history | Cutting a release |
 
-### Frontend rebuild
-
-The `web/` rebuild (session-token `IDENTIFY`, extracted `components/`/`hooks/`,
-Tailwind, CIG Nexus visual identity) is complete —
-[`docs/frontend-rebuild-plan.md`](docs/frontend-rebuild-plan.md) is kept
-as a reference for its still-live
-[wire-message casing convention](docs/frontend-rebuild-plan.md#wire-message-casing-convention)
-(inbound `Wire*` types stay snake_case; `useGatewayConnection` is the only
-place that maps them to camelCase) — mirror it for any new wire message
-type.
+Cutting a release touches `HelloHandler.cpp` (`server_version`), the README
+badge, `web/package.json`, `gateway/package.json`, the CHANGELOG date and
+the git tag, which have drifted apart in past releases.

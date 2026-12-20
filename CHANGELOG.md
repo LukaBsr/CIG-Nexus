@@ -45,6 +45,7 @@
 - Two avatar-sizing fixes: in the message list, the avatar (was 28px) now matches the author/timestamp + body text block it sits beside (40px for one line), and no longer carries a small top-margin nudge that offset it from the text block's own top. In the member list, the avatar is 32px (was 20px) and the rank badge is `text-xs` (12px, was the 10px below the charter's own floor); the name stays `text-sm` (it's a label, not reading text) and the sidebar width is unchanged
 
 **Docs & CI**
+- `CLAUDE.md` refreshed: layout trees and architecture summaries replaced by pointers to `docs/`, gateway test command added, and new working-convention sections (issues and labels, no AI attribution, dependency-update procedure, writing style)
 - Architecture review (`docs/architecture/review-2026-12.md`): comparison with common chat architectures and design patterns, ranked findings (blocking internal API calls on the event loop, unbuffered non-blocking writes, busy-polling loop, gateway robustness), and the decision to fix the I/O model incrementally
 - Dependabot version updates (`.github/dependabot.yml`): weekly grouped minor/patch PRs for `web/` and `gateway/` npm dependencies, the three Dockerfiles' base images (major bumps ignored, done by hand) and GitHub Actions; security-update PRs grouped the same way
 - Dependabot no longer proposes `@types/node` majors (they follow each service's Node runtime) or Ubuntu base-image moves (non-LTS tags look like minor bumps)
