@@ -13,11 +13,11 @@
 		"test": "tsc -p tsconfig.test.json && node --test --test-timeout=10000 \"dist-test/test/*.test.js\""
 	},
 	"dependencies": {
-		"ws": "^8.23.0"
+		"ws": "^8.23.3"
 	},
 	"devDependencies": {
 		"@types/node": "^24.19.0",
-		"@types/ws": "^8.5.10",
+		"@types/ws": "^8.18.2",
 		"typescript": "^5.4.2"
 	}
 }
