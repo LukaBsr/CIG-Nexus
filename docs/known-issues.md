@@ -208,6 +208,16 @@ further "try to reproduce it cleanly" effort has a low expected return
 relative to "catch it happening organically with logging in place," which
 is what the instrumentation above is for.
 
+**Update (2026-12, #111)**: the gateway had no WebSocket heartbeat, so a
+half-open browser connection (laptop sleep, network drop without a FIN)
+kept its TCP connection to the server, and with it the session and its
+presence count, indefinitely. A reconnect from the same user then started
+from a count above zero, which matches the symptom. The gateway now pings
+every 30 s and terminates connections that miss a pong, which closes the
+TCP side and lets the server decrement presence. Not confirmed as the
+cause; if the leak stops appearing in organic use with the debug logging
+on, move this entry to Resolved.
+
 ---
 
 ## IDENTIFY hydration's ~60s retry bound is only that short because the web client can't reconnect on its own
