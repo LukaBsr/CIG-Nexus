@@ -1,5 +1,5 @@
 # Build stage
-FROM ubuntu:22.04 AS builder
+FROM ubuntu:22.10 AS builder
 
 RUN apt-get update && apt-get install -y \
     cmake \
@@ -19,7 +19,7 @@ RUN mkdir -p build && cd build && \
     cmake --build .
 
 # Runtime stage
-FROM ubuntu:22.04
+FROM ubuntu:22.10
 
 RUN apt-get update && apt-get install -y \
     ca-certificates \
