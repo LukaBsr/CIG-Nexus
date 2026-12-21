@@ -1,6 +1,6 @@
 # Server Event Loop: Readiness-Based I/O and Buffered Writes
 
-**Status: proposed (2026-12-20); step 1 of §8 done (2026-12-20), steps 2 to 7 not built.** Design note for
+**Status: proposed (2026-12-20); steps 1 and 2 of §8 done (2026-12-20, 2026-12-21), steps 3 to 7 not built.** Design note for
 [#112](https://github.com/LukaBsr/CIG-Nexus/issues/112) (`status: needs-design`).
 Implements step 2 of the [architecture review's decision](review-2026-12.md#5-decision)
 (Trajectory 1) and fixes findings 2 and 3 of that review. No code exists for
@@ -25,6 +25,14 @@ is the contract the new loop keeps.
 **2026-12-20:** step 1 of §8 (A5, decompose `Server::start()`) is done,
 with no behavior change. §6.1's table gives the new locations; other
 `Server.cpp` citations in this note still refer to `b17914d`.
+
+**2026-12-21:** step 2 of §8 is done, with no behavior change. Every
+disconnect now goes through `Server::closeConnection(it, reason)`
+(`ServerSessionLifecycle.cpp:67-90`), the only function that erases from
+`connections_`. It takes the iterator and returns the next one, so the
+loops that close while iterating stay valid. It does not yet do the
+final flush or `EPOLL_CTL_DEL` of §5.4; PR 5 adds them. §5.4's table
+gives the call sites.
 
 ---
 
@@ -554,9 +562,9 @@ Cross-connection timing was never guaranteed and still is not.
 ### 5.4 Presence transitions on close
 
 The invariants in `removeSessionTrackingPresence()`
-(`ServerSessionLifecycle.cpp:28-63`) stay as they are: read the session
-before `removeSession()` (`:57`), decrement and broadcast offline only if
-`session_context_ready` (`:59-62`). What changes is that every disconnect
+(`ServerSessionLifecycle.cpp:30-65`) stay as they are: read the session
+before `removeSession()` (`:59`), decrement and broadcast offline only if
+`session_context_ready` (`:61-64`). What changes is that every disconnect
 goes through one function:
 
 ```
@@ -567,13 +575,21 @@ closeConnection(id, reason):
     connections_.erase(fd)              // ~Connection closes the fd
 ```
 
+**2026-12-21, step 2 done.** `closeConnection()` exists against the
+polling loop with the last two steps only (`removeSessionTrackingPresence()`
+then erase), plus the disconnect log line chosen by a `CloseReason`. It
+takes the `connections_` iterator and returns the next one rather than an
+id, because three of its four call sites erase while iterating
+`connections_`; PR 5 may add
+a by-id form for `reapAndFlush()`. The "Today" column below reflects it.
+
 Where it is called from:
 
 | Path | Today | New | Why |
 |---|---|---|---|
-| Read EOF / error / bad frame | immediate (`Server.cpp:135-140`) | immediate, from `handleConnectionEvent` | not inside any `connections_` iteration |
-| Revocation sweep | immediate (`ServerBackgroundSync.cpp:85-86`) | immediate | same loop, unchanged |
-| Hydration failure | send error, then immediate (`ServerSessionLifecycle.cpp:117-122`) | enqueue error, then immediate `closeConnection` | the final flush writes the queued `SESSION_CONTEXT_UNAVAILABLE`, matching today's best-effort send-then-close |
+| Read EOF / error / bad frame | `closeConnection()` from `start()`'s read loop (`Server.cpp:119`, `:131`) | immediate, from `handleConnectionEvent` | not inside any `connections_` iteration |
+| Revocation sweep | `closeConnection()` (`ServerBackgroundSync.cpp:84`) | immediate | same loop, unchanged |
+| Hydration failure | send error, then `closeConnection()` (`ServerSessionLifecycle.cpp:145-151`) | enqueue error, then immediate `closeConnection` | the final flush writes the queued `SESSION_CONTEXT_UNAVAILABLE`, matching today's best-effort send-then-close |
 | Write error, cap, stall | (not detected) | mark closing, close in `reapAndFlush()` | discovered during delivery, which must not mutate `connections_` |
 
 `reapAndFlush()` is:
@@ -786,7 +802,7 @@ on its own. Behavior-preserving steps first.
 | # | PR | Behavior change | New tests |
 |---|---|---|---|
 | 1 | `refactor(server): decompose Server::start()` (A5, §6.1), **done 2026-12-20** | none | none (existing suite) |
-| 2 | `refactor(server): route every disconnect through closeConnection()` (§5.4 table, first three rows) | none | none |
+| 2 | `refactor(server): route every disconnect through closeConnection()` (§5.4 table, first three rows), **done 2026-12-21** | none | none |
 | 3 | `feat(server): OutboundBuffer with partial-write tracking` (class and unit tests only, not wired) | none | §7.1 |
 | 4 | `docs(protocol): document slow-consumer disconnect` (spec Behavior Note, §3.4) | none (spec only) | none |
 | 5 | `fix(server): readiness-based epoll loop with buffered outbound writes` | yes: fixes findings 2, 3 and 5 | §7.2 tests 1, 2, 3, 5, 6, 7 |
