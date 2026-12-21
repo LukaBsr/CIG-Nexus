@@ -75,7 +75,7 @@ TEST_CASE("Server rejects an already-revoked session immediately at startup, wit
           "the poll interval") {
     test_helpers::TestRsaKeyPair keys;
     auto api = std::make_unique<test_helpers::FakeInternalApiClient>();
-    api->revoked_ids_to_return.push_back("u_alice-sid");
+    api->setRevokedSessionIds({"u_alice-sid"});
 
     Server server(0);
     server.configureAuth(keys.publicKeyPem(), test_helpers::kTestIssuer);

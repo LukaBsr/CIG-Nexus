@@ -4,7 +4,11 @@
 #include "http/InternalApiClient.hpp"
 
 #include <chrono>
+#include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace test_helpers {
 
@@ -80,7 +84,21 @@ class FakeInternalApiClient : public http::InternalApiClient {
     std::vector<std::string> fetchRevokedSessionIds(const std::string&,
                                                     std::string& out_as_of) override {
         out_as_of = "fake-as-of";
-        return revoked_ids_to_return;
+        return revokedSessionIds();
+    }
+
+    // The revocation poll calls fetchRevokedSessionIds() on the server
+    // thread, so a test that changes the list while the server runs must
+    // go through these instead of touching the vector directly. Safe to
+    // call before start() as well.
+    void setRevokedSessionIds(std::vector<std::string> ids) {
+        const std::lock_guard<std::mutex> lock(revoked_ids_mutex_);
+        revoked_ids_ = std::move(ids);
+    }
+
+    std::vector<std::string> revokedSessionIds() const {
+        const std::lock_guard<std::mutex> lock(revoked_ids_mutex_);
+        return revoked_ids_;
     }
 
     bool createMessage(const std::optional<std::string>& channel_id,
@@ -327,7 +345,6 @@ class FakeInternalApiClient : public http::InternalApiClient {
     bool fail_fetch_guild_ids_for_user = false;
     bool fail_fetch_unread_counts = false;
     http::Catalog catalog_to_return;
-    std::vector<std::string> revoked_ids_to_return;
     std::vector<http::WireMessage> created_messages;
     // Set by the most recent createMessage() call — lets a test assert
     // whether a persisted message was scoped to a DM peer.
@@ -377,6 +394,8 @@ class FakeInternalApiClient : public http::InternalApiClient {
     int mark_dm_read_call_count = 0;
 
   private:
+    mutable std::mutex revoked_ids_mutex_;
+    std::vector<std::string> revoked_ids_; // guarded by revoked_ids_mutex_
     int next_guild_id_ = 1;
     int next_channel_id_ = 1;
     int next_invite_id_ = 1;
