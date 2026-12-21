@@ -712,6 +712,16 @@ hold; its comment about `unordered_map` bucket order within a tick
 describes the old loop and is refreshed in the cleanup PR, not in the loop
 PR, so the loop PR does not touch existing test files.
 
+**2026-12-21:** the revocation sweep (`Server::disconnectRevokedSessions()`,
+`ServerBackgroundSync.cpp`) is now covered against a live connection by
+`server/tests/integration/Server.revocation.test.cpp`: a session revoked
+while identified is closed by the server, the other client sees its
+offline `PRESENCE_UPDATE` and still round-trips `HELLO`. It shortens the
+poll through a new test-only hook,
+`Server::setRevocationPollIntervalForTesting(std::chrono::milliseconds)`
+(call before `start()`; production default stays 30 s). Step 5 must keep
+it green unchanged.
+
 ### 7.1 Unit tests: `server/tests/OutboundBuffer.test.cpp`
 
 Over a connected socket pair with a small `SO_SNDBUF` and a reader that
