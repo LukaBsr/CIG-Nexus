@@ -62,6 +62,14 @@ class Server {
     // effect on the already-constructed worker.
     void setHydrationRetryDelaysForTesting(std::vector<std::chrono::milliseconds> delays);
 
+    // Test-only hook: overrides the 30s default interval between
+    // revocation-cache polls (design doc §9), so a test can watch the
+    // sweep in disconnectRevokedSessions() close a live connection without
+    // waiting 30s. Must be called before start(): runPeriodicWork() reads
+    // the interval on the server thread, and this setter is not
+    // synchronized with it.
+    void setRevocationPollIntervalForTesting(std::chrono::milliseconds interval);
+
     void start();
     void stop();
     uint16_t bound_port() const;
@@ -217,6 +225,9 @@ class Server {
     std::unique_ptr<http::InternalApiClient> internal_api_client_;
     std::string revocation_poll_as_of_; // empty = "since the beginning" for the first poll
     std::chrono::steady_clock::time_point last_revocation_poll_;
+    // design doc §9: "polls on a short interval (e.g. 30s)". Only
+    // setRevocationPollIntervalForTesting() changes it.
+    std::chrono::milliseconds revocation_poll_interval_{std::chrono::seconds{30}};
 
     // Declared after internal_api_client_ so it destructs (and stops its
     // thread) first — it holds a raw pointer into internal_api_client_ and

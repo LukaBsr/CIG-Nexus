@@ -9,13 +9,6 @@
 #include <thread>
 #include <vector>
 
-namespace {
-
-// design doc §9: "polls on a short interval (e.g. 30s)".
-constexpr std::chrono::seconds kRevocationPollInterval{30};
-
-} // namespace
-
 Server::Server(uint16_t port) : port_(port), running_(false), listener_(port) {
 
     chat_handler_.setSessionManager(&session_manager_);
@@ -96,6 +89,10 @@ void Server::setHydrationRetryDelaysForTesting(std::vector<std::chrono::millisec
     hydration_retry_delays_ = std::move(delays);
 }
 
+void Server::setRevocationPollIntervalForTesting(std::chrono::milliseconds interval) {
+    revocation_poll_interval_ = interval;
+}
+
 void Server::start() {
     if (running_) {
         throw std::runtime_error("Server is already running");
@@ -158,7 +155,7 @@ void Server::runStartup() {
         hydration_worker_->start();
     }
     // docs/security-audit.md §1.5: without this, every restart opens a
-    // window of up to kRevocationPollInterval where a session revoked
+    // window of up to revocation_poll_interval_ where a session revoked
     // before the restart is valid again, since revocation_cache_ starts
     // empty and only the *next* interval tick would repopulate it.
     // Mirrors hydrateGuildCatalog()'s immediate-call pattern above.
@@ -214,7 +211,7 @@ void Server::runPeriodicWork() {
     // connected sessions so an explicit revocation disconnects them
     // within one poll interval, not just blocks *new* identifies.
     const auto now = std::chrono::steady_clock::now();
-    if (now - last_revocation_poll_ >= kRevocationPollInterval) {
+    if (now - last_revocation_poll_ >= revocation_poll_interval_) {
         pollRevocationCache();
         last_revocation_poll_ = now;
     }
