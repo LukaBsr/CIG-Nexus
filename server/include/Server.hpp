@@ -71,6 +71,32 @@ class Server {
     // handlers have been wired to their dependencies.
     void registerRoutes();
 
+    // start()'s phases, in the order one run calls them. start() keeps the
+    // accept step and the per-connection read loop itself: that loop is the
+    // only code that erases from connections_ while iterating it, so the
+    // iterator never crosses a function boundary. None of the functions
+    // below inserts into or erases from connections_.
+    //
+    // Listener start, catalog and sequence hydration, worker start, and the
+    // immediate first revocation poll.
+    void runStartup();
+    // Parses and dispatches one connection's decoded frames, in order,
+    // delivering each frame's responses before the next frame is parsed.
+    void processFrames(int fd, const std::vector<std::vector<uint8_t>>& frames);
+    // Delivers each response by its scope, in order (defined in
+    // ServerDelivery.cpp). Returns true if any response is IDENTIFIED.
+    bool deliverResponses(int fd, const std::vector<protocol::Message>& responses);
+    // After a successful IDENTIFY dispatch: enqueues the post-IDENTIFY
+    // hydration load, or, with no internal API client, marks the session
+    // ready and applies the presence increment at once (defined in
+    // ServerSessionLifecycle.cpp).
+    void completeIdentify(int fd);
+    // Once per tick, after every connection was read: drains hydration
+    // results, then runs the interval-gated revocation poll.
+    void runPeriodicWork();
+    // Stops the persistence and hydration workers after the loop exits.
+    void runShutdown();
+
     // Network send helpers
     bool sendMessage(int fd, const protocol::Message& message);
     // Delivers to every *identified* connection only. A socket that hasn't

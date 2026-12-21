@@ -123,3 +123,30 @@ void Server::processHydrationResults() {
         }
     }
 }
+
+void Server::completeIdentify(int fd) {
+    session::Session* session = session_manager_.getSession(fd);
+    if (session && hydration_worker_) {
+        util::logPresenceDebug("identify success fd=" + std::to_string(fd) +
+                               " user_id=" + session->user_id + " (hydration enqueued)");
+        hydration_worker_->enqueue({fd, session->user_id, session->app_session_id});
+    } else if (session) {
+        // No internal API client configured at all (unlike
+        // "configured but the load is still in flight") —
+        // there is nothing to wait for, so there is nothing
+        // to gate on. Proceed exactly as IDENTIFY did before
+        // B2: vacuously ready, presence increments
+        // immediately. This is the path every test that
+        // exercises IDENTIFY without setInternalApiClient()
+        // takes, same as it always has.
+        session->session_context_ready = true;
+        util::logPresenceDebug("identify success fd=" + std::to_string(fd) +
+                               " user_id=" + session->user_id +
+                               " (no internal API client; proceeding "
+                               "synchronously)");
+        if (session_manager_.incrementPresence(session->user_id)) {
+            broadcastExcluding(makePresenceUpdate(session->user_id, true),
+                               computePresenceExclusionFds(session->blocked_user_ids));
+        }
+    }
+}
