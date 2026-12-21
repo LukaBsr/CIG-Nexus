@@ -1,6 +1,6 @@
 # Server Event Loop: Readiness-Based I/O and Buffered Writes
 
-**Status: proposed (2026-12-20); steps 1 and 2 of §8 done (2026-12-20, 2026-12-21), steps 3 to 7 not built.** Design note for
+**Status: proposed (2026-12-20); steps 1 to 3 of §8 done (2026-12-20, 2026-12-21, 2026-12-21), steps 4 to 7 not built.** Design note for
 [#112](https://github.com/LukaBsr/CIG-Nexus/issues/112) (`status: needs-design`).
 Implements step 2 of the [architecture review's decision](review-2026-12.md#5-decision)
 (Trajectory 1) and fixes findings 2 and 3 of that review. No code exists for
@@ -33,6 +33,34 @@ disconnect now goes through `Server::closeConnection(it, reason)`
 loops that close while iterating stay valid. It does not yet do the
 final flush or `EPOLL_CTL_DEL` of §5.4; PR 5 adds them. §5.4's table
 gives the call sites.
+
+**2026-12-21:** step 3 of §8 is done, with no behavior change:
+`OutboundBuffer` (`server/include/OutboundBuffer.hpp`,
+`server/src/OutboundBuffer.cpp`) and `encodeFrame()` exist with the §7.1
+unit tests (`server/tests/OutboundBuffer.test.cpp`), but nothing in
+`Server` or `Connection` uses them yet. Differences from §3.1 and §3.4:
+
+- the encoder is the free function `encodeFrame(std::string_view)` /
+  `encodeFrame(const protocol::Message&)`, byte for byte the framing of
+  today's `sendMessage()` (a test compares it with a live server's
+  `WELCOME`). Like today's sender it does not reject a payload above the
+  1 MiB protocol maximum; adding that check is a behavior change for PR 5
+  to decide;
+- `flush()` sends with `MSG_NOSIGNAL | MSG_DONTWAIT`, so it never blocks
+  even on a blocking fd, and keeps calling `sendmsg()` (64 iovecs at a
+  time) until the buffer is drained, `EAGAIN`, or an error. `EINTR` is
+  retried; on `Error`, `errno` is left as `sendmsg()` set it;
+- `kMaxOutboundBytes` is `OutboundBuffer::kMaxOutboundBytes`, the
+  constructor's default cap; the other three §3.3/§3.4 constants join it
+  there. A frame that would make `queuedBytes()` exceed the cap is
+  rejected (`OverCap`); reaching it exactly is allowed. A null or empty
+  frame is a no-op;
+- added accessors `queuedFrames()` and `frontOffset()`, for tests;
+- `lastProgress()` starts at construction and moves only when `flush()`
+  writes at least one byte. It does not move when an idle buffer gets a
+  new frame, so PR 5's stall check must not read "no progress for 30 s"
+  across a period when the buffer was empty (for example, measure from
+  the later of `lastProgress()` and the moment the backlog started).
 
 ---
 
@@ -813,7 +841,7 @@ on its own. Behavior-preserving steps first.
 |---|---|---|---|
 | 1 | `refactor(server): decompose Server::start()` (A5, §6.1), **done 2026-12-20** | none | none (existing suite) |
 | 2 | `refactor(server): route every disconnect through closeConnection()` (§5.4 table, first three rows), **done 2026-12-21** | none | none |
-| 3 | `feat(server): OutboundBuffer with partial-write tracking` (class and unit tests only, not wired) | none | §7.1 |
+| 3 | `feat(server): OutboundBuffer with partial-write tracking` (class and unit tests only, not wired), **done 2026-12-21** | none | §7.1 |
 | 4 | `docs(protocol): document slow-consumer disconnect` (spec Behavior Note, §3.4) | none (spec only) | none |
 | 5 | `fix(server): readiness-based epoll loop with buffered outbound writes` | yes: fixes findings 2, 3 and 5 | §7.2 tests 1, 2, 3, 5, 6, 7 |
 | 6 | `feat(server): pause reads above the outbound high watermark` (§3.3) | yes | §7.2 test 4 |
