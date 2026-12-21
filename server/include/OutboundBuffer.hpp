@@ -1,0 +1,84 @@
+#ifndef CIG_NEXUS_OUTBOUND_BUFFER_HPP
+#define CIG_NEXUS_OUTBOUND_BUFFER_HPP
+
+#include "protocol/Message.hpp"
+
+#include <chrono>
+#include <cstddef>
+#include <deque>
+#include <memory>
+#include <string>
+#include <string_view>
+
+// docs/architecture/event-loop-design.md §3.1: one encoded frame, the 4-byte
+// big-endian length prefix followed by the JSON payload, in one contiguous
+// immutable string. Shared so a broadcast encodes once and every recipient's
+// buffer holds the same bytes.
+using EncodedFrame = std::shared_ptr<const std::string>;
+
+// Builds the frame Server::sendMessage() writes today
+// (ServerDelivery.cpp): htonl(payload size) then the payload, nothing else.
+// Like today's sender it does not check the payload against the 1 MiB
+// protocol maximum; that would be a behavior change, not an encoding one.
+EncodedFrame encodeFrame(std::string_view payload);
+EncodedFrame encodeFrame(const protocol::Message& message);
+
+// docs/architecture/event-loop-design.md §3.1 and §3.4: the unsent frames of
+// one connection, flushed on writability. Holds whole frames only, so the
+// bytes on the wire are always a prefix of a valid frame sequence. Knows
+// nothing about epoll: flush() reports what happened and the caller decides
+// whether to arm EPOLLOUT or close.
+class OutboundBuffer {
+  public:
+    // §3.4: four maximum-size frames. The only definition of this limit;
+    // the other outbound limits of §3.3 and §3.4 join it here when they
+    // are built.
+    static constexpr std::size_t kMaxOutboundBytes = 4 * 1024 * 1024;
+
+    // §3.1: at most this many frames go into one sendmsg() call.
+    static constexpr std::size_t kMaxIovecs = 64;
+
+    enum class EnqueueResult { Queued, OverCap };
+    enum class FlushResult { Drained, Pending, Error };
+
+    explicit OutboundBuffer(std::size_t max_bytes = kMaxOutboundBytes);
+
+    OutboundBuffer(const OutboundBuffer&) = delete;
+    OutboundBuffer& operator=(const OutboundBuffer&) = delete;
+
+    // Appends the whole frame, or nothing if it would push queuedBytes()
+    // above the cap (OverCap; the buffer is left exactly as it was). A null
+    // or empty frame carries no bytes and is accepted as a no-op.
+    EnqueueResult enqueue(EncodedFrame frame);
+
+    // Writes as much as the socket takes without blocking (sendmsg with
+    // MSG_NOSIGNAL | MSG_DONTWAIT, up to kMaxIovecs frames per call), retrying
+    // EINTR. Drained: nothing left. Pending: the socket is full
+    // (EAGAIN/EWOULDBLOCK), the rest stays queued. Error: any other failure;
+    // errno is left as sendmsg() set it for the caller's log, and the buffer
+    // keeps whatever was not sent.
+    FlushResult flush(int fd);
+
+    std::size_t queuedBytes() const;
+    std::size_t queuedFrames() const;
+    bool empty() const;
+
+    // Bytes of the front frame already written. Exposed so tests can see
+    // exactly where a partial write stopped.
+    std::size_t frontOffset() const;
+
+    // The last time flush() wrote at least one byte (construction time
+    // until then). The §3.4 stall check compares against it.
+    std::chrono::steady_clock::time_point lastProgress() const;
+
+  private:
+    void consume(std::size_t sent);
+
+    std::size_t max_bytes_;
+    std::deque<EncodedFrame> frames_;
+    std::size_t front_offset_ = 0; // bytes of frames_.front() already sent
+    std::size_t queued_bytes_ = 0; // unsent bytes across frames_, for the cap
+    std::chrono::steady_clock::time_point last_progress_;
+};
+
+#endif // CIG_NEXUS_OUTBOUND_BUFFER_HPP
