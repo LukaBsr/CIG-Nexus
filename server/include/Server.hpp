@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 
 class Server {
@@ -72,10 +73,11 @@ class Server {
     void registerRoutes();
 
     // start()'s phases, in the order one run calls them. start() keeps the
-    // accept step and the per-connection read loop itself: that loop is the
-    // only code that erases from connections_ while iterating it, so the
-    // iterator never crosses a function boundary. None of the functions
-    // below inserts into or erases from connections_.
+    // accept step and the per-connection read loop itself. closeConnection()
+    // (below) is the only function that erases from connections_; it takes
+    // the iterator to erase and returns the next one, so a loop that closes
+    // connections while iterating stays valid. None of the functions below
+    // inserts into or erases from connections_.
     //
     // Listener start, catalog and sequence hydration, worker start, and the
     // immediate first revocation poll.
@@ -143,6 +145,26 @@ class Server {
     // consistently checks the 1->0 presence transition — never call
     // session_manager_.removeSession() directly outside this.
     void removeSessionTrackingPresence(int fd);
+
+    using ConnectionMap = std::unordered_map<int, std::unique_ptr<Connection>>;
+    // Why a connection is being closed. Selects the log line
+    // closeConnection() writes, so every call site keeps its own text.
+    enum class CloseReason {
+        ReadClosed,      // readFromSocket() failed: EOF or socket error
+        FrameError,      // FrameDecoder rejected a length prefix (#118)
+        Revoked,         // revocation sweep matched the session
+        HydrationFailed, // post-IDENTIFY load exhausted its retries
+    };
+    // docs/architecture/event-loop-design.md §5.4: the one disconnect path,
+    // and the only function that erases from connections_. Logs the reason,
+    // runs removeSessionTrackingPresence(), then erases `it` and returns the
+    // next iterator (std::unordered_map::erase semantics), so callers that
+    // iterate connections_ continue from the return value instead of using
+    // `it` again. `it` stays valid across removeSessionTrackingPresence()
+    // because that path only reads connections_. `detail` is appended to
+    // the FrameError log line and ignored otherwise.
+    [[nodiscard]] ConnectionMap::iterator
+    closeConnection(ConnectionMap::iterator it, CloseReason reason, std::string_view detail = {});
     // IDENTIFY hardening (B2): drains session::SessionHydrationWorker's
     // completed jobs and applies each to the still-matching session (fd +
     // app_session_id both still current — see SessionHydrationResult's
@@ -184,7 +206,7 @@ class Server {
     // constructor. Same in-memory, reset-on-restart posture as
     // SessionManager/GuildManager.
     util::RateLimiter rate_limiter_;
-    std::unordered_map<int, std::unique_ptr<Connection>> connections_;
+    ConnectionMap connections_;
 
     // Auth (design doc §6/§9) and the internal catalog API (§8.1) — both
     // optional/unset until configureAuth()/setInternalApiClient() are

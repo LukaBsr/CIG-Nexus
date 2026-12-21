@@ -2,7 +2,9 @@
 #include "protocol/MessageBuilders.hpp"
 #include "util/DebugFlags.hpp"
 
+#include <iostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 protocol::Message Server::makePresenceUpdate(const std::string& user_id, bool online) const {
@@ -62,17 +64,43 @@ void Server::removeSessionTrackingPresence(int fd) {
     }
 }
 
+Server::ConnectionMap::iterator
+Server::closeConnection(ConnectionMap::iterator it, CloseReason reason, std::string_view detail) {
+    const int fd = it->first;
+    switch (reason) {
+    case CloseReason::ReadClosed:
+        std::cout << "Client disconnected (fd=" << fd << ")" << std::endl;
+        break;
+    case CloseReason::FrameError:
+        std::cerr << "Frame error (fd=" << fd << "): " << detail << ", closing connection"
+                  << std::endl;
+        break;
+    case CloseReason::Revoked:
+        std::cout << "Disconnecting revoked session (fd=" << fd << ")" << std::endl;
+        break;
+    case CloseReason::HydrationFailed:
+        // No line here: processHydrationResults() writes its presence-debug
+        // line before sending SESSION_CONTEXT_UNAVAILABLE.
+        break;
+    }
+
+    // PR 5 (event-loop-design.md §5.4) adds the final flush and EPOLL_CTL_DEL here.
+    removeSessionTrackingPresence(fd);
+    return connections_.erase(it);
+}
+
 void Server::processHydrationResults() {
     if (!hydration_worker_) {
         return;
     }
 
-    // INVARIANT: `conn_it` is held across removeSessionTrackingPresence() in
-    // the failure branch below and erased only afterwards, by this function.
-    // That is safe solely because removeSessionTrackingPresence() (and the
-    // broadcasts it triggers) never insert into or erase from connections_ —
-    // they only read it. Do not add connections_ mutation to that path
-    // without revisiting this loop.
+    // INVARIANT: `conn_it` is held across sendMessage() in the failure
+    // branch below and then handed to closeConnection(), the only function
+    // that erases from connections_. That is safe solely because
+    // sendMessage(), removeSessionTrackingPresence() (which closeConnection()
+    // runs before its erase) and the broadcasts it triggers never insert
+    // into or erase from connections_; they only read it. Do not add
+    // connections_ mutation to that path without revisiting this loop.
     for (const auto& result : hydration_worker_->drainResults()) {
         const auto conn_it = connections_.find(result.fd);
         if (conn_it == connections_.end()) {
@@ -118,8 +146,9 @@ void Server::processHydrationResults() {
                                        "SESSION_CONTEXT_UNAVAILABLE",
                                        "Could not load account context in time; please reconnect"));
 
-            removeSessionTrackingPresence(result.fd); // invalidates `session` above
-            connections_.erase(conn_it);
+            // Invalidates `session` above. The returned iterator is unused:
+            // this loop walks the drained results, not connections_.
+            static_cast<void>(closeConnection(conn_it, CloseReason::HydrationFailed));
         }
     }
 }

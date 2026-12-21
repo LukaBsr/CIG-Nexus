@@ -116,9 +116,7 @@ void Server::start() {
             auto& [fd, conn] = *it;
 
             if (!conn->readFromSocket()) {
-                std::cout << "Client disconnected (fd=" << fd << ")" << std::endl;
-                removeSessionTrackingPresence(fd);
-                it = connections_.erase(it);
+                it = closeConnection(it, CloseReason::ReadClosed);
                 continue;
             }
 
@@ -130,10 +128,7 @@ void Server::start() {
             try {
                 frames = conn->pollFrames();
             } catch (const std::exception& e) {
-                std::cerr << "Frame error (fd=" << fd << "): " << e.what() << ", closing connection"
-                          << std::endl;
-                removeSessionTrackingPresence(fd);
-                it = connections_.erase(it);
+                it = closeConnection(it, CloseReason::FrameError, e.what());
                 continue;
             }
 

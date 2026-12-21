@@ -81,9 +81,7 @@ void Server::disconnectRevokedSessions() {
 
         if (session && !session->app_session_id.empty() &&
             revocation_cache_.isRevoked(session->app_session_id)) {
-            std::cout << "Disconnecting revoked session (fd=" << fd << ")" << std::endl;
-            removeSessionTrackingPresence(fd);
-            it = connections_.erase(it);
+            it = closeConnection(it, CloseReason::Revoked);
             continue;
         }
         ++it;
