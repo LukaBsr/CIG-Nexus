@@ -1,6 +1,6 @@
 # Server Event Loop: Readiness-Based I/O and Buffered Writes
 
-**Status: proposed (2026-12-20); steps 1 to 3 of §8 done (2026-12-20, 2026-12-21, 2026-12-21), steps 4 to 7 not built.** Design note for
+**Status: proposed (2026-12-20); steps 1 to 4 of §8 done (2026-12-20, 2026-12-21, 2026-12-21, 2026-12-22), steps 5 to 7 not built.** Design note for
 [#112](https://github.com/LukaBsr/CIG-Nexus/issues/112) (`status: needs-design`).
 Implements step 2 of the [architecture review's decision](review-2026-12.md#5-decision)
 (Trajectory 1) and fixes findings 2 and 3 of that review. No code exists for
@@ -61,6 +61,17 @@ unit tests (`server/tests/OutboundBuffer.test.cpp`), but nothing in
   new frame, so PR 5's stall check must not read "no progress for 30 s"
   across a period when the buffer was empty (for example, measure from
   the later of `lastProgress()` and the moment the backlog started).
+
+**2026-12-22:** step 4 of §8 is done (spec and docs only, no code).
+`shared/protocol/README.md` now documents the slow-consumer disconnect
+(Behavior Notes) and the outbound 1 MiB limit (Transport and Framing).
+The second resolves the missing size check in `encodeFrame()` recorded
+under step 3: PR 5 checks the payload size before `enqueue()` and, for a
+response over 1 MiB, enqueues an `ERROR` with code `INTERNAL_ERROR`, tagged
+with `request_type`, in its place. One case for PR 5 to handle: an unknown
+message type is echoed as sent in `request_type`, so for a request whose
+`type` is itself close to 1 MiB the replacement `ERROR` can also exceed
+the limit.
 
 ---
 
@@ -512,7 +523,8 @@ Two limits, both per connection:
     implementation limit or makes no progress for a period; clients must
     treat this like any disconnect"). Per CLAUDE.md, this spec change lands
     before or with the code that does it. No new message type or error
-    code.
+    code. **2026-12-22:** added, see the "Slow consumers" bullet in the
+    spec's [Behavior Notes](../../shared/protocol/README.md#behavior-notes).
 - The stall check runs from the timer in §4 (every second, over write-armed
   connections only, so its cost is proportional to backlogged connections,
   not all connections).
@@ -842,7 +854,7 @@ on its own. Behavior-preserving steps first.
 | 1 | `refactor(server): decompose Server::start()` (A5, §6.1), **done 2026-12-20** | none | none (existing suite) |
 | 2 | `refactor(server): route every disconnect through closeConnection()` (§5.4 table, first three rows), **done 2026-12-21** | none | none |
 | 3 | `feat(server): OutboundBuffer with partial-write tracking` (class and unit tests only, not wired), **done 2026-12-21** | none | §7.1 |
-| 4 | `docs(protocol): document slow-consumer disconnect` (spec Behavior Note, §3.4) | none (spec only) | none |
+| 4 | `docs(protocol): document slow-consumer disconnect` (spec Behavior Note, §3.4; also the outbound 1 MiB rule), **done 2026-12-22** | none (spec only) | none |
 | 5 | `fix(server): readiness-based epoll loop with buffered outbound writes` | yes: fixes findings 2, 3 and 5 | §7.2 tests 1, 2, 3, 5, 6, 7 |
 | 6 | `feat(server): pause reads above the outbound high watermark` (§3.3) | yes | §7.2 test 4 |
 | 7 | `chore(server): cleanup` (refresh the stale tick-order comment at `Server.lifecycle.test.cpp:268-325` and `Server.hpp:129-131`) | none | none |
