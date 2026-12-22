@@ -95,6 +95,8 @@ rejects them itself; it does not inspect payload contents):
 | Unexpected error while forwarding to TCP | close that WebSocket with code `1011` |
 | Invalid length prefix from the TCP server (zero or over 1 MiB) | destroy that TCP connection, which closes its WebSocket |
 
+By contract the server never sends a frame over 1 MiB (see [Transport and Framing](../../shared/protocol/README.md#transport-and-framing)); the check above stays as a safeguard.
+
 Each of these affects only the connection concerned; the gateway process
 keeps serving every other connection.
 
