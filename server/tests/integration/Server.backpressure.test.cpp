@@ -21,16 +21,6 @@ namespace {
 constexpr int kSmallBuffer = 4096;
 constexpr auto kNoStall = 1h;
 
-// 500 characters that serialize to 3000 bytes (\u0001 each): the largest
-// CHAT_MESSAGE a client can cause, since the rate limit is 20 per 10 s.
-std::string bulkyChat() {
-    std::string content;
-    for (int i = 0; i < 500; ++i) {
-        content += "\\u0001";
-    }
-    return R"({"type":"CHAT_MESSAGE","content":")" + content + R"("})";
-}
-
 } // namespace
 
 TEST_CASE("Server loses and misaligns nothing when a client's socket is full", "[Backpressure]") {
