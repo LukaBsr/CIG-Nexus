@@ -67,7 +67,7 @@ TEST_CASE("Server returns PROTOCOL_VIOLATION for unknown message type") {
 }
 
 // ----------------------------------------------------------------------------
-// shared/protocol/README.md's ERROR section: request_type end to end — a
+// shared/protocol/README.md's ERROR section: request_type end to end: a
 // handler-originated ERROR carries the failing request's type, and a frame
 // whose type can't be read gets no ERROR at all (so nothing to attribute).
 // ----------------------------------------------------------------------------
@@ -167,7 +167,7 @@ TEST_CASE("Server handles CREATE_GUILD end-to-end") {
 
 // ----------------------------------------------------------------------------
 // Scope::TARGETED end-to-end: CHANNEL_MESSAGE is the first handler that
-// actually emits it (see the Scope::TARGETED commit — this closes out the
+// actually emits it (see the Scope::TARGETED commit; this closes out the
 // "behavioral coverage lands with CHANNEL_MESSAGE" note from that step).
 // Three real connections, only two of them joined to the channel; only
 // those two may receive the broadcast.
@@ -259,10 +259,16 @@ TEST_CASE("Server delivers CHANNEL_MESSAGE only to connections with that channel
 }
 
 // ----------------------------------------------------------------------------
-// SIGPIPE fix: send_all() writes with MSG_NOSIGNAL. Without it, broadcasting
-// to a connection whose peer already RST the socket would raise SIGPIPE and
-// kill the whole process (default disposition), not just fail that one send.
-// A clean close() (FIN) doesn't reproduce this — it has to be a reset.
+// A client that resets its connection (RST) costs the server that connection
+// only: the process and the loop keep running, and a CHAT_MESSAGE broadcast
+// afterwards still reaches the others.
+//
+// This was written for the SIGPIPE fix, when the polling loop could still
+// broadcast into the reset socket. The epoll loop closes that connection
+// before the broadcast (see below), so nothing is written to it here. That a
+// write to a dead peer fails without SIGPIPE is covered by "flush to a closed
+// peer returns Error with errno set, without SIGPIPE" in
+// OutboundBuffer.test.cpp.
 // ----------------------------------------------------------------------------
 
 TEST_CASE("Server survives broadcasting to a connection reset by its peer") {
@@ -281,12 +287,6 @@ TEST_CASE("Server survives broadcasting to a connection reset by its peer") {
         REQUIRE(!recv_framed(fd).empty()); // IDENTIFIED
     };
 
-    // Connect fd_b first so it lands in an earlier unordered_map bucket than
-    // fd_a: Server iterates connections_ once per tick, checking
-    // readFromSocket() before processing each connection's frames, so
-    // whichever of the two is visited first this tick determines whether
-    // fd_a's own disconnect gets discovered (and it self-heals) before or
-    // after fd_b's CHAT_MESSAGE triggers a broadcast into it.
     int fd_b = tcp_connect(server.bound_port());
     REQUIRE(fd_b >= 0);
     identify(fd_b, "u_bob", "bob");
@@ -295,11 +295,11 @@ TEST_CASE("Server survives broadcasting to a connection reset by its peer") {
     REQUIRE(fd_a >= 0);
     identify(fd_a, "u_alice", "alice");
 
-    // Force an RST instead of a clean FIN. Server::start() checks every
-    // connection's readFromSocket() once per tick, so an RST on fd_a
-    // normally self-heals within a tick or two regardless of ordering —
-    // the bucket ordering above is what gets fd_b's broadcast to race
-    // ahead of that self-heal within the same tick, at least once.
+    // Force an RST instead of a clean FIN. It ends the server's epoll wait
+    // with EPOLLERR and EPOLLHUP set for alice's connection, and
+    // handleConnectionEvent() closes it through closeConnection(), the only
+    // function that erases from connections_. The 50 ms below leave time for
+    // that, so alice is gone when bob's CHAT_MESSAGE is broadcast.
     struct linger sl {
         1, 0
     };
@@ -312,7 +312,7 @@ TEST_CASE("Server survives broadcasting to a connection reset by its peer") {
 
     ::close(fd_b);
     server.stop();
-    t.join(); // would never be reached if send_all() crashed the process
+    t.join(); // would never be reached if the reset ended start() or the process
 
     REQUIRE(!response.empty());
     auto parsed = nlohmann::json::parse(response);
@@ -369,7 +369,7 @@ TEST_CASE("Server closes only the connection that sends an invalid frame size") 
 // BROADCAST must reach identified sessions only. Server::broadcast() used to
 // iterate every open socket, so a WebSocket that never completed IDENTIFY
 // (no login, no session token) still received every lobby CHAT_MESSAGE and
-// PRESENCE_UPDATE — including user ids and online status. Covers both an
+// PRESENCE_UPDATE, including user ids and online status. Covers both an
 // utterly silent socket and one that only got as far as HELLO/WELCOME, then
 // confirms that identifying is what starts delivery (not some other state).
 // ----------------------------------------------------------------------------
@@ -412,7 +412,7 @@ TEST_CASE("Server does not deliver BROADCAST messages to connections that haven'
     REQUIRE(recv_frame_raw(fd_silent).empty());
     REQUIRE(recv_frame_raw(fd_greeted).empty());
 
-    // alice going offline is a BROADCAST too (PRESENCE_UPDATE) — same rule.
+    // alice going offline is a BROADCAST too (PRESENCE_UPDATE): same rule.
     ::close(fd_alice);
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
     REQUIRE(recv_frame_raw(fd_silent).empty());

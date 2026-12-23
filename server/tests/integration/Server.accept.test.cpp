@@ -188,7 +188,8 @@ TEST_CASE("Server keeps running and serving clients while accept() fails with EM
         REQUIRE(exhaustion.exhausted());
 
         // The kernel completes the handshake into the backlog; the server's
-        // accept() is what fails, on every tick while the table is full.
+        // accept() is what fails, once now and again each time the 100 ms
+        // back-off timer (Server::backOffListener()) re-arms the listener.
         REQUIRE(connectLoopback(waiting, port));
         send_framed(waiting, kHello);
         std::this_thread::sleep_for(std::chrono::milliseconds(350));
@@ -208,8 +209,9 @@ TEST_CASE("Server keeps running and serving clients while accept() fails with EM
         exhaustion.release();
     }
 
-    // Descriptors are free: the waiting client is accepted on a later tick
-    // and its HELLO, sent while it sat in the backlog, is answered.
+    // Descriptors are free: the waiting client is accepted the next time the
+    // listener is re-armed, and its HELLO, sent while it sat in the backlog,
+    // is answered.
     CHECK(frameType(recv_framed(waiting)) == "WELCOME");
 
     const int fresh = tcp_connect(port);
