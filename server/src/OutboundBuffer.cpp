@@ -1,5 +1,6 @@
 #include "OutboundBuffer.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstdint>
@@ -24,7 +25,8 @@ EncodedFrame encodeFrame(const protocol::Message& message) {
 }
 
 OutboundBuffer::OutboundBuffer(std::size_t max_bytes)
-    : max_bytes_(max_bytes), last_progress_(std::chrono::steady_clock::now()) {}
+    : max_bytes_(max_bytes), last_progress_(std::chrono::steady_clock::now()),
+      backlog_started_(last_progress_) {}
 
 OutboundBuffer::EnqueueResult OutboundBuffer::enqueue(EncodedFrame frame) {
     if (!frame || frame->empty()) {
@@ -36,6 +38,9 @@ OutboundBuffer::EnqueueResult OutboundBuffer::enqueue(EncodedFrame frame) {
         return EnqueueResult::OverCap;
     }
 
+    if (frames_.empty()) {
+        backlog_started_ = std::chrono::steady_clock::now();
+    }
     queued_bytes_ += frame->size();
     frames_.push_back(std::move(frame));
     return EnqueueResult::Queued;
@@ -118,4 +123,9 @@ std::size_t OutboundBuffer::frontOffset() const {
 
 std::chrono::steady_clock::time_point OutboundBuffer::lastProgress() const {
     return last_progress_;
+}
+
+bool OutboundBuffer::stalled(std::chrono::steady_clock::time_point now,
+                             std::chrono::steady_clock::duration timeout) const {
+    return !frames_.empty() && now - std::max(last_progress_, backlog_started_) >= timeout;
 }

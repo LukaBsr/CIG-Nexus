@@ -20,6 +20,8 @@ enum class CloseReason {
     Revoked,         // revocation sweep matched the session
     HydrationFailed, // post-IDENTIFY load exhausted its retries
     WriteFailed,     // flushing the outbound buffer hit a socket error
+    SlowConsumer,    // a frame would have pushed the outbound buffer over its cap
+    Stalled,         // outbound data waiting and none written for the stall timeout
     Shutdown,        // the server is stopping
 };
 
@@ -32,7 +34,9 @@ class Connection {
 
     // Takes ownership of socket_fd. `generation` tells this connection apart
     // from an earlier one that had the same fd (see ConnectionId).
-    explicit Connection(int socket_fd, std::uint32_t generation = 0);
+    // `max_outbound_bytes` caps outbound().
+    explicit Connection(int socket_fd, std::uint32_t generation = 0,
+                        std::size_t max_outbound_bytes = OutboundBuffer::kMaxOutboundBytes);
 
     // The event loop's bookkeeping for this connection
     // (docs/architecture/event-loop-design.md §3.2, §3.4). Written by Server

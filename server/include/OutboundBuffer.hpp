@@ -29,10 +29,13 @@ EncodedFrame encodeFrame(const protocol::Message& message);
 // whether to arm EPOLLOUT or close.
 class OutboundBuffer {
   public:
-    // §3.4: four maximum-size frames. The only definition of this limit;
-    // the other outbound limits of §3.3 and §3.4 join it here when they
-    // are built.
+    // §3.4: four maximum-size frames. The only definition of this limit and
+    // of the next one; those of §3.3 join them here when they are built.
     static constexpr std::size_t kMaxOutboundBytes = 4 * 1024 * 1024;
+
+    // §3.4: how long a backlog may sit without a single byte written before
+    // the connection is given up.
+    static constexpr std::chrono::milliseconds kStallTimeout = std::chrono::seconds(30);
 
     // §3.1: at most this many frames go into one sendmsg() call.
     static constexpr std::size_t kMaxIovecs = 64;
@@ -67,8 +70,16 @@ class OutboundBuffer {
     std::size_t frontOffset() const;
 
     // The last time flush() wrote at least one byte (construction time
-    // until then). The §3.4 stall check compares against it.
+    // until then).
     std::chrono::steady_clock::time_point lastProgress() const;
+
+    // §3.4: true if frames are waiting and nothing was written for `timeout`,
+    // measured from the later of lastProgress() and the moment the buffer
+    // last went from empty to non-empty. Without the second, a connection
+    // that had nothing to send for a while would count as stalled the moment
+    // one frame does not fit in its socket.
+    bool stalled(std::chrono::steady_clock::time_point now,
+                 std::chrono::steady_clock::duration timeout) const;
 
   private:
     void consume(std::size_t sent);
@@ -78,6 +89,7 @@ class OutboundBuffer {
     std::size_t front_offset_ = 0; // bytes of frames_.front() already sent
     std::size_t queued_bytes_ = 0; // unsent bytes across frames_, for the cap
     std::chrono::steady_clock::time_point last_progress_;
+    std::chrono::steady_clock::time_point backlog_started_; // empty -> non-empty
 };
 
 #endif // CIG_NEXUS_OUTBOUND_BUFFER_HPP

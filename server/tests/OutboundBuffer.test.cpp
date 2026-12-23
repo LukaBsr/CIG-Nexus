@@ -576,3 +576,48 @@ TEST_CASE("lastProgress advances only when flush writes bytes", "[OutboundBuffer
     REQUIRE(result == FlushResult::Error);
     REQUIRE(buffer.lastProgress() == progressed);
 }
+
+// §3.4: the server gives a connection up when stalled() is true. All times
+// below are derived from Clock::now() readings, so no assertion depends on
+// how long anything took.
+TEST_CASE("stalled counts from the start of the backlog, not from an earlier idle period",
+          "[OutboundBuffer]") {
+    SocketPair pair(kSmallSndbuf);
+    OutboundBuffer buffer;
+    const auto timeout = std::chrono::seconds(30);
+
+    // Nothing queued is never stalled, however long ago the last write was.
+    REQUIRE_FALSE(buffer.stalled(Clock::now() + std::chrono::hours(1), timeout));
+
+    // The socket is full, and the buffer has been idle since construction.
+    const std::string filler(4096, 'f');
+    while (::send(pair.writer(), filler.data(), filler.size(), MSG_DONTWAIT) > 0) {
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+    const Clock::time_point before_enqueue = Clock::now();
+    REQUIRE(buffer.enqueue(encodeFrame("first")) == EnqueueResult::Queued);
+    const Clock::time_point after_enqueue = Clock::now();
+    REQUIRE(buffer.flush(pair.writer()) == FlushResult::Pending);
+    REQUIRE(buffer.lastProgress() < before_enqueue); // zero bytes written
+
+    // lastProgress() alone is past the timeout here; the backlog is not.
+    const Clock::time_point idle_deadline = buffer.lastProgress() + timeout;
+    REQUIRE(idle_deadline < before_enqueue + timeout);
+    REQUIRE_FALSE(buffer.stalled(idle_deadline, timeout));
+    REQUIRE(buffer.stalled(after_enqueue + timeout, timeout));
+
+    // More frames on top of a backlog do not restart the clock.
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE(buffer.enqueue(encodeFrame("second")) == EnqueueResult::Queued);
+    REQUIRE(buffer.stalled(after_enqueue + timeout, timeout));
+
+    // Progress does, even if it leaves a backlog.
+    const EncodedFrame big = encodeFrame(std::string(256 * 1024, 'b'));
+    REQUIRE(buffer.enqueue(big) == EnqueueResult::Queued);
+    (void)pair.drain();
+    REQUIRE(buffer.flush(pair.writer()) == FlushResult::Pending);
+    REQUIRE(buffer.lastProgress() > after_enqueue);
+    REQUIRE_FALSE(buffer.stalled(after_enqueue + timeout, timeout));
+    REQUIRE(buffer.stalled(buffer.lastProgress() + timeout, timeout));
+}

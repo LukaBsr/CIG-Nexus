@@ -9,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <sys/socket.h>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,9 @@ constexpr int kMaxAcceptsPerWakeup = 64;
 
 // §2.3.1: how long the listener is left alone after EMFILE and the like.
 constexpr std::chrono::milliseconds kAcceptBackoff{100};
+
+// §3.4, §4: how often write-armed connections are checked for a stall.
+constexpr std::chrono::seconds kStallCheckInterval{1};
 
 constexpr std::uint32_t kConnectionEvents = EPOLLIN | EPOLLRDHUP;
 
@@ -86,8 +90,49 @@ bool Server::setWriteArmed(Connection& conn, bool armed) {
     if (!poller_.modify(conn.fd(), mask, conn.id())) {
         return false;
     }
-    state.write_armed = armed;
+    trackWriteArmed(conn, armed);
+    if (armed) {
+        ++outbound_arm_count_;
+    }
     return true;
+}
+
+void Server::trackWriteArmed(Connection& conn, bool armed) {
+    conn.loopState().write_armed = armed;
+    if (armed) {
+        write_armed_.insert(conn.fd());
+    } else {
+        write_armed_.erase(conn.fd());
+    }
+
+    // The timer exists only while there is a backlog to watch, so an idle
+    // server does not wake up for it.
+    if (!write_armed_.empty() && !stall_timer_) {
+        stall_timer_ = timers_.scheduleRepeating(Timers::Clock::now() + kStallCheckInterval,
+                                                 kStallCheckInterval, [this] { checkStalled(); });
+    } else if (write_armed_.empty() && stall_timer_) {
+        timers_.cancel(*stall_timer_);
+        stall_timer_.reset();
+    }
+}
+
+void Server::checkStalled() {
+    // A copy: flushConnection() can disarm, which changes write_armed_.
+    const std::vector<int> armed(write_armed_.begin(), write_armed_.end());
+    for (const int fd : armed) {
+        Connection& conn = *connections_.at(fd);
+        if (conn.loopState().closing ||
+            !conn.outbound().stalled(Timers::Clock::now(), stall_timeout_)) {
+            continue;
+        }
+        // The loop itself may have been blocked for that long (internal API
+        // calls still run on it), in which case the peer had no chance to
+        // take anything. Offer the data once more before giving up on it.
+        flushConnection(conn);
+        if (conn.outbound().stalled(Timers::Clock::now(), stall_timeout_)) {
+            markClosing(conn, CloseReason::Stalled);
+        }
+    }
 }
 
 void Server::markClosing(Connection& conn, CloseReason reason, std::string detail) {
@@ -128,10 +173,15 @@ void Server::acceptBurst() {
 }
 
 void Server::addConnection(int fd) {
+    if (socket_send_buffer_) {
+        const int bytes = *socket_send_buffer_;
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+    }
+
     if (++last_generation_ == 0) {
         ++last_generation_; // 0 is reserved, see EpollPoller
     }
-    auto connection = std::make_unique<Connection>(fd, last_generation_);
+    auto connection = std::make_unique<Connection>(fd, last_generation_, max_outbound_bytes_);
 
     if (!poller_.add(fd, kConnectionEvents, connection->id())) {
         // Out of kernel memory or epoll watches: refuse this client (its

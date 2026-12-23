@@ -92,6 +92,16 @@ Server::closeConnection(ConnectionMap::iterator it, CloseReason reason, std::str
         std::cout << "Client disconnected (fd=" << fd << ", write failed: " << detail << ")"
                   << std::endl;
         break;
+    case CloseReason::SlowConsumer:
+    case CloseReason::Stalled: {
+        const session::Session* session = session_manager_.getSession(fd);
+        std::cout << "Disconnecting slow consumer (fd=" << fd
+                  << ", user_id=" << (session ? session->user_id : "(never identified)")
+                  << ", reason="
+                  << (reason == CloseReason::SlowConsumer ? "outbound_cap" : "stalled")
+                  << ", queued_bytes=" << conn.outbound().queuedBytes() << ")" << std::endl;
+        break;
+    }
     case CloseReason::Shutdown:
         // No line per connection: runShutdown() logs the stop itself.
         break;
@@ -102,6 +112,7 @@ Server::closeConnection(ConnectionMap::iterator it, CloseReason reason, std::str
     // dropped with the connection.
     static_cast<void>(conn.outbound().flush(fd));
 
+    trackWriteArmed(conn, false);
     // Before the close in ~Connection, not left to it: close() drops an fd
     // from epoll only when nothing else refers to the same open socket.
     poller_.remove(fd);

@@ -9,7 +9,21 @@ void Server::enqueueFrame(Connection& conn, const EncodedFrame& frame) {
         return;
     }
 
-    static_cast<void>(conn.outbound().enqueue(frame));
+    if (conn.outbound().enqueue(frame) == OutboundBuffer::EnqueueResult::OverCap) {
+        // Flushing waits for the end of the iteration, so a client that reads
+        // as fast as it can also gets here, if one read brought in enough
+        // requests. Only a socket that takes too little now makes it slow.
+        flushConnection(conn);
+        if (state.closing) {
+            return;
+        }
+        if (conn.outbound().enqueue(frame) == OutboundBuffer::EnqueueResult::OverCap) {
+            // shared/protocol/README.md, Behavior Notes, "Slow consumers":
+            // no ERROR, there is no room for one.
+            markClosing(conn, CloseReason::SlowConsumer);
+            return;
+        }
+    }
 
     // A write-armed connection is not flushed at the end of the iteration:
     // its socket is full, and EPOLLOUT will say when it no longer is.

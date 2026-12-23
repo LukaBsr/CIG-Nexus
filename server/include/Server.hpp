@@ -31,11 +31,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class Server {
@@ -73,6 +75,23 @@ class Server {
     // interval on the server thread to schedule the poll timer, and this
     // setter is not synchronized with it. Must be positive.
     void setRevocationPollIntervalForTesting(std::chrono::milliseconds interval);
+
+    // Test-only hooks for docs/architecture/event-loop-design.md §3.4, so a
+    // test can reach the outbound limits with little data and little
+    // waiting. All must be called before start(), like the ones above.
+    //
+    // Overrides OutboundBuffer::kMaxOutboundBytes and kStallTimeout. The
+    // stall check itself still runs once a second.
+    void setOutboundLimitsForTesting(std::size_t max_outbound_bytes,
+                                     std::chrono::milliseconds stall_timeout);
+    // Sets SO_SNDBUF on accepted sockets, which also turns off the kernel's
+    // send buffer autotuning, so a client that does not read causes EAGAIN
+    // after a few KiB.
+    void setSocketSendBufferForTesting(int bytes);
+    // How many times a connection was armed for EPOLLOUT, that is, how often
+    // a flush hit EAGAIN on a connection without a backlog. Lets a test
+    // assert that it happened. Safe from any thread, at any time.
+    std::uint64_t outboundArmCountForTesting() const;
 
     // Runs the event loop on the calling thread until stop().
     void start();
@@ -126,6 +145,12 @@ class Server {
     // disarms it if none is, or marks the connection closing on an error.
     void flushConnection(Connection& conn);
     [[nodiscard]] bool setWriteArmed(Connection& conn, bool armed);
+    // The bookkeeping half of setWriteArmed(), without the epoll call: keeps
+    // write_armed_, and the stall timer that runs only while it has entries.
+    void trackWriteArmed(Connection& conn, bool armed);
+    // §3.4: marks closing every write-armed connection without progress for
+    // stall_timeout_.
+    void checkStalled();
     // For a connection found broken where connections_ must not change (while
     // delivering, or iterating): the next reapAndFlush(), in the same
     // iteration, runs closeConnection(). The first reason given wins.
@@ -148,9 +173,11 @@ class Server {
     void runShutdown();
 
     // Delivery. Everything goes through enqueueFrame(), which appends to the
-    // connection's outbound buffer and never touches the socket or changes
-    // connections_; reapAndFlush() writes it out at the end of the iteration.
-    // No-op for a connection that is gone or marked closing.
+    // connection's outbound buffer and never changes connections_;
+    // reapAndFlush() writes it out at the end of the iteration. Only a frame
+    // that would exceed the cap makes it flush at once; if the frame still
+    // does not fit, the connection is marked closing. No-op for a connection
+    // that is gone or marked closing.
     void enqueueFrame(Connection& conn, const EncodedFrame& frame);
     void sendFrame(int fd, const EncodedFrame& frame);
     void sendMessage(int fd, const protocol::Message& message);
@@ -246,6 +273,16 @@ class Server {
     // be closed by another path before its turn comes.
     std::vector<ConnectionId> dirty_;
     std::vector<ConnectionId> closing_;
+    // fds registered for EPOLLOUT. closeConnection() removes a closed one, so
+    // every entry is a key of connections_.
+    std::unordered_set<int> write_armed_;
+    std::optional<Timers::Id> stall_timer_; // set while write_armed_ is not empty
+
+    // Only the ForTesting() setters change these.
+    std::size_t max_outbound_bytes_ = OutboundBuffer::kMaxOutboundBytes;
+    std::chrono::milliseconds stall_timeout_ = OutboundBuffer::kStallTimeout;
+    std::optional<int> socket_send_buffer_; // unset: the kernel's default
+    std::atomic<std::uint64_t> outbound_arm_count_{0};
 
     // Protocol dispatch and handlers
     protocol::MessageDispatcher dispatcher_;

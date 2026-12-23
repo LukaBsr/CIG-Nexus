@@ -94,6 +94,20 @@ void Server::setRevocationPollIntervalForTesting(std::chrono::milliseconds inter
     revocation_poll_interval_ = interval;
 }
 
+void Server::setOutboundLimitsForTesting(std::size_t max_outbound_bytes,
+                                         std::chrono::milliseconds stall_timeout) {
+    max_outbound_bytes_ = max_outbound_bytes;
+    stall_timeout_ = stall_timeout;
+}
+
+void Server::setSocketSendBufferForTesting(int bytes) {
+    socket_send_buffer_ = bytes;
+}
+
+std::uint64_t Server::outboundArmCountForTesting() const {
+    return outbound_arm_count_;
+}
+
 void Server::start() {
     if (running_) {
         throw std::runtime_error("Server is already running");
