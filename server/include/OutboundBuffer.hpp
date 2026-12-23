@@ -16,10 +16,9 @@
 // buffer holds the same bytes.
 using EncodedFrame = std::shared_ptr<const std::string>;
 
-// Builds the frame Server::sendMessage() writes today
-// (ServerDelivery.cpp): htonl(payload size) then the payload, nothing else.
-// Like today's sender it does not check the payload against the 1 MiB
-// protocol maximum; that would be a behavior change, not an encoding one.
+// Builds the frame Server::sendMessage() queues (ServerDelivery.cpp):
+// htonl(payload size) then the payload, nothing else. It does not check the
+// payload against the 1 MiB protocol maximum; that is the sender's job.
 EncodedFrame encodeFrame(std::string_view payload);
 EncodedFrame encodeFrame(const protocol::Message& message);
 

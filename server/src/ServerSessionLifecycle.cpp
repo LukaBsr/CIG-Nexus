@@ -67,6 +67,12 @@ void Server::removeSessionTrackingPresence(int fd) {
 Server::ConnectionMap::iterator
 Server::closeConnection(ConnectionMap::iterator it, CloseReason reason, std::string_view detail) {
     const int fd = it->first;
+    Connection& conn = *it->second;
+    if (conn.loopState().closing) {
+        reason = *conn.loopState().closing;
+        detail = conn.loopState().close_detail;
+    }
+
     switch (reason) {
     case CloseReason::ReadClosed:
         std::cout << "Client disconnected (fd=" << fd << ")" << std::endl;
@@ -82,7 +88,19 @@ Server::closeConnection(ConnectionMap::iterator it, CloseReason reason, std::str
         // No line here: processHydrationResults() writes its presence-debug
         // line before sending SESSION_CONTEXT_UNAVAILABLE.
         break;
+    case CloseReason::WriteFailed:
+        std::cout << "Client disconnected (fd=" << fd << ", write failed: " << detail << ")"
+                  << std::endl;
+        break;
+    case CloseReason::Shutdown:
+        // No line per connection: runShutdown() logs the stop itself.
+        break;
     }
+
+    // Best effort, for the frames queued just before the close, such as
+    // SESSION_CONTEXT_UNAVAILABLE. Whatever the socket does not take now is
+    // dropped with the connection.
+    static_cast<void>(conn.outbound().flush(fd));
 
     // Before the close in ~Connection, not left to it: close() drops an fd
     // from epoll only when nothing else refers to the same open socket.
@@ -101,8 +119,10 @@ void Server::processHydrationResults() {
     // that erases from connections_. That is safe solely because
     // sendMessage(), removeSessionTrackingPresence() (which closeConnection()
     // runs before its erase) and the broadcasts it triggers never insert
-    // into or erase from connections_; they only read it. Do not add
-    // connections_ mutation to that path without revisiting this loop.
+    // into or erase from connections_; they only queue frames on the
+    // connections in it, and one that cannot take a frame is marked closing,
+    // not erased. Do not add connections_ mutation to that path without
+    // revisiting this loop.
     for (const auto& result : hydration_worker_->drainResults()) {
         const auto conn_it = connections_.find(result.fd);
         if (conn_it == connections_.end()) {

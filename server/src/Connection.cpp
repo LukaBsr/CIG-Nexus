@@ -2,13 +2,15 @@
 #include "FrameDecoder.hpp"
 
 #include <cerrno>
+#include <limits>
 #include <sys/socket.h>
 #include <unistd.h>
 
 static constexpr std::size_t READ_BUFFER_SIZE = 16 * 1024;
 
 Connection::Connection(int socket_fd, std::uint32_t generation)
-    : socket_fd_(socket_fd), generation_(generation), buffer_() {}
+    : socket_fd_(socket_fd), generation_(generation), buffer_(),
+      outbound_(std::numeric_limits<std::size_t>::max()) {}
 
 Connection::~Connection() {
     if (socket_fd_ >= 0) {

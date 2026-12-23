@@ -36,6 +36,7 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 class Server {
   public:
@@ -100,7 +101,8 @@ class Server {
     // docs/architecture/event-loop-design.md §2.3 to §2.4 and §5.6 (defined
     // in ServerEventLoop.cpp). handleEvent() routes one epoll event;
     // runPostIoPhase() runs once per iteration, after all of them: hydration
-    // results, then due timers.
+    // results, then due timers, then reapAndFlush(), last so that everything
+    // the iteration produced is written before the loop blocks again.
     void handleEvent(const EpollPoller::Event& event);
     void runPostIoPhase();
     // Accepts until the backlog is empty or kMaxAcceptsPerWakeup is reached.
@@ -110,13 +112,29 @@ class Server {
     // backlog, so the listener stays readable and the loop would spin on it.
     // Stops watching it and starts again from a one-shot timer.
     void backOffListener();
-    // Reads, extracts and processes frames, or closes the connection. Drops
-    // an event whose generation is not the current connection's (fd reuse).
+    // Flushes if writable, then reads, extracts and processes frames, or
+    // closes the connection. Drops an event whose generation is not the
+    // current connection's (fd reuse).
     void handleConnectionEvent(ConnectionId id, std::uint32_t mask);
+
+    // The write side of the loop (§3.2, §5.4; ServerEventLoop.cpp).
+    // Closes every connection marked closing and flushes every dirty one,
+    // until neither is left: a close queues offline PRESENCE_UPDATEs for
+    // others, and a flush can find a dead socket.
+    void reapAndFlush();
+    // Writes what the socket takes now, then arms EPOLLOUT if some is left,
+    // disarms it if none is, or marks the connection closing on an error.
+    void flushConnection(Connection& conn);
+    [[nodiscard]] bool setWriteArmed(Connection& conn, bool armed);
+    // For a connection found broken where connections_ must not change (while
+    // delivering, or iterating): the next reapAndFlush(), in the same
+    // iteration, runs closeConnection(). The first reason given wins.
+    void markClosing(Connection& conn, CloseReason reason, std::string detail = {});
 
     // Parses and dispatches one connection's decoded frames, in order,
     // delivering each frame's responses before the next frame is parsed.
-    void processFrames(int fd, const std::vector<std::vector<uint8_t>>& frames);
+    // Stops early if the connection gets marked closing partway through.
+    void processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames);
     // Delivers each response by its scope, in order (defined in
     // ServerDelivery.cpp). Returns true if any response is IDENTIFIED.
     bool deliverResponses(int fd, const std::vector<protocol::Message>& responses);
@@ -125,11 +143,17 @@ class Server {
     // ready and applies the presence increment at once (defined in
     // ServerSessionLifecycle.cpp).
     void completeIdentify(int fd);
-    // Stops the persistence and hydration workers after the loop exits.
+    // After the loop exits: stops the persistence and hydration workers, then
+    // closes every connection.
     void runShutdown();
 
-    // Network send helpers
-    bool sendMessage(int fd, const protocol::Message& message);
+    // Delivery. Everything goes through enqueueFrame(), which appends to the
+    // connection's outbound buffer and never touches the socket or changes
+    // connections_; reapAndFlush() writes it out at the end of the iteration.
+    // No-op for a connection that is gone or marked closing.
+    void enqueueFrame(Connection& conn, const EncodedFrame& frame);
+    void sendFrame(int fd, const EncodedFrame& frame);
+    void sendMessage(int fd, const protocol::Message& message);
     // Delivers to every *identified* connection only. A socket that hasn't
     // completed IDENTIFY has no authenticated session, so it must not see
     // lobby chat or presence (user ids, online status) either.
@@ -176,23 +200,20 @@ class Server {
     void removeSessionTrackingPresence(int fd);
 
     using ConnectionMap = std::unordered_map<int, std::unique_ptr<Connection>>;
-    // Why a connection is being closed. Selects the log line
-    // closeConnection() writes, so every call site keeps its own text.
-    enum class CloseReason {
-        ReadClosed,      // EOF or socket error, from readFromSocket() or epoll
-        FrameError,      // FrameDecoder rejected a length prefix (#118)
-        Revoked,         // revocation sweep matched the session
-        HydrationFailed, // post-IDENTIFY load exhausted its retries
-    };
+    // end() if that connection is gone, even if its fd is in use again.
+    ConnectionMap::iterator findConnection(ConnectionId id);
     // docs/architecture/event-loop-design.md §5.4: the one disconnect path,
-    // and the only function that erases from connections_. Logs the reason,
-    // removes the fd from epoll, runs removeSessionTrackingPresence(), then
-    // erases `it` (~Connection closes the fd) and returns the
-    // next iterator (std::unordered_map::erase semantics), so callers that
-    // iterate connections_ continue from the return value instead of using
-    // `it` again. `it` stays valid across removeSessionTrackingPresence()
-    // because that path only reads connections_. `detail` is appended to
-    // the FrameError log line and ignored otherwise.
+    // and the only function that erases from connections_. Logs the reason
+    // (the one given to markClosing(), if it was called), writes what the
+    // socket still takes of the queued frames, removes the fd from epoll,
+    // runs removeSessionTrackingPresence(), then erases `it` (~Connection
+    // closes the fd) and returns the next iterator
+    // (std::unordered_map::erase semantics), so callers that iterate
+    // connections_ continue from the return value instead of using `it`
+    // again. `it` stays valid across removeSessionTrackingPresence() because
+    // that path never inserts into or erases from connections_; it only
+    // queues frames on other connections. `detail` is part of the
+    // FrameError and WriteFailed log lines and ignored otherwise.
     [[nodiscard]] ConnectionMap::iterator
     closeConnection(ConnectionMap::iterator it, CloseReason reason, std::string_view detail = {});
     // IDENTIFY hardening (B2): drains session::SessionHydrationWorker's
@@ -221,6 +242,10 @@ class Server {
     LoopWaker waker_;
     Timers timers_;
     std::uint32_t last_generation_ = 0;
+    // Work for the next reapAndFlush(). Ids, not pointers: a connection can
+    // be closed by another path before its turn comes.
+    std::vector<ConnectionId> dirty_;
+    std::vector<ConnectionId> closing_;
 
     // Protocol dispatch and handlers
     protocol::MessageDispatcher dispatcher_;

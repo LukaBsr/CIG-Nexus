@@ -7,9 +7,9 @@
 #include <sys/uio.h>
 
 EncodedFrame encodeFrame(std::string_view payload) {
-    // Same prefix as ServerDelivery.cpp's sendMessage(): the size cast to
-    // uint32_t, then htonl. Built into one string so a partial write can
-    // stop anywhere, including inside the prefix, and resume from an offset.
+    // The size cast to uint32_t, then htonl. Built into one string so a
+    // partial write can stop anywhere, including inside the prefix, and
+    // resume from an offset.
     const uint32_t size_be = htonl(static_cast<uint32_t>(payload.size()));
 
     std::string frame;
@@ -58,8 +58,9 @@ OutboundBuffer::FlushResult OutboundBuffer::flush(int fd) {
         msg.msg_iovlen = count;
 
         // MSG_NOSIGNAL: a peer that reset the connection would otherwise
-        // raise SIGPIPE, whose default disposition terminates the process
-        // (the same protection ServerDelivery.cpp's send_all() documents).
+        // raise SIGPIPE, whose default disposition terminates the process.
+        // Delivery routinely writes to sockets whose peer is already gone,
+        // so that has to be a normal Error result.
         // MSG_DONTWAIT: flush() must never block the loop, even if the fd
         // was left in blocking mode.
         const ssize_t sent = ::sendmsg(fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);

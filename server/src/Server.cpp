@@ -149,8 +149,13 @@ void Server::runStartup() {
     }
 }
 
-void Server::processFrames(int fd, const std::vector<std::vector<uint8_t>>& frames) {
+void Server::processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames) {
+    const int fd = conn.fd();
     for (const auto& frame : frames) {
+        if (conn.loopState().closing) {
+            return;
+        }
+
         protocol::Message message;
 
         try {
@@ -196,6 +201,13 @@ void Server::runShutdown() {
     if (hydration_worker_) {
         hydration_worker_->stop();
     }
+
+    // All marked before the first one closes, so nobody is sent an offline
+    // PRESENCE_UPDATE for each of the others on the way out.
+    for (const auto& entry : connections_) {
+        markClosing(*entry.second, CloseReason::Shutdown);
+    }
+    reapAndFlush();
 
     std::cout << "CIG Nexus Server stopped" << std::endl;
 }

@@ -1,77 +1,53 @@
 #include "Server.hpp"
 
 #include <algorithm>
-#include <arpa/inet.h>
-#include <sys/socket.h>
 #include <vector>
 
-namespace {
-
-bool send_all(int fd, const void* data, size_t size) {
-    const char* bytes = static_cast<const char*>(data);
-    size_t total_sent = 0;
-
-    while (total_sent < size) {
-        // MSG_NOSIGNAL: a peer that RST'd the connection would otherwise
-        // raise SIGPIPE on this send, and the process has no handler for
-        // it — default disposition is termination. Broadcast/targeted
-        // delivery routinely writes to fds that may have gone stale since
-        // their membership snapshot was taken, so this can't be "just
-        // don't do that"; the failure has to be a normal `false` return.
-        const ssize_t sent = ::send(fd, bytes + total_sent, size - total_sent, MSG_NOSIGNAL);
-        if (sent <= 0) {
-            return false;
-        }
-
-        total_sent += static_cast<size_t>(sent);
+void Server::enqueueFrame(Connection& conn, const EncodedFrame& frame) {
+    Connection::LoopState& state = conn.loopState();
+    if (state.closing) {
+        return;
     }
 
-    return true;
+    static_cast<void>(conn.outbound().enqueue(frame));
+
+    // A write-armed connection is not flushed at the end of the iteration:
+    // its socket is full, and EPOLLOUT will say when it no longer is.
+    if (!state.dirty && !state.write_armed) {
+        state.dirty = true;
+        dirty_.push_back(conn.id());
+    }
 }
 
-} // namespace
-
-bool Server::sendMessage(int fd, const protocol::Message& message) {
-    const std::string payload = message.payload.dump();
-    const uint32_t frame_size = htonl(static_cast<uint32_t>(payload.size()));
-
-    if (!send_all(fd, &frame_size, sizeof(frame_size))) {
-        return false;
+void Server::sendFrame(int fd, const EncodedFrame& frame) {
+    // Targeted delivery uses fd lists a handler computed, so an fd that is
+    // no longer connected is a normal case, not an error.
+    const auto it = connections_.find(fd);
+    if (it != connections_.end()) {
+        enqueueFrame(*it->second, frame);
     }
+}
 
-    if (!send_all(fd, payload.data(), payload.size())) {
-        return false;
-    }
-
-    return true;
+void Server::sendMessage(int fd, const protocol::Message& message) {
+    sendFrame(fd, encodeFrame(message));
 }
 
 void Server::broadcast(const protocol::Message& message) {
-    for (const auto& [fd, conn] : connections_) {
-        (void)conn;
-        if (!session_manager_.hasSession(fd)) {
-            continue;
-        }
-        (void)sendMessage(fd, message);
-    }
+    broadcastExcluding(message, {});
 }
 
 void Server::broadcastExcluding(const protocol::Message& message,
                                 const std::vector<int>& excluded_fds) {
-    if (excluded_fds.empty()) {
-        broadcast(message);
-        return;
-    }
-
+    // Encoded once: every recipient's buffer shares the same bytes.
+    const EncodedFrame frame = encodeFrame(message);
     for (const auto& [fd, conn] : connections_) {
-        (void)conn;
         if (!session_manager_.hasSession(fd)) {
             continue;
         }
         if (std::find(excluded_fds.begin(), excluded_fds.end(), fd) != excluded_fds.end()) {
             continue;
         }
-        (void)sendMessage(fd, message);
+        enqueueFrame(*conn, frame);
     }
 }
 
@@ -92,11 +68,13 @@ bool Server::deliverResponses(int fd, const std::vector<protocol::Message>& resp
             sendMessage(fd, response);
             break;
 
-        case protocol::Scope::TARGETED:
+        case protocol::Scope::TARGETED: {
+            const EncodedFrame frame = encodeFrame(response);
             for (int target_fd : response.target_fds) {
-                sendMessage(target_fd, response);
+                sendFrame(target_fd, frame);
             }
             break;
+        }
         }
 
         if (response.type == "IDENTIFIED") {

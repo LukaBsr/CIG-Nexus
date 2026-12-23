@@ -9,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -39,6 +40,72 @@ void Server::handleEvent(const EpollPoller::Event& event) {
 void Server::runPostIoPhase() {
     processHydrationResults();
     timers_.runDue(Timers::Clock::now());
+    reapAndFlush();
+}
+
+void Server::reapAndFlush() {
+    // Terminates: a pass either closes at least one connection or leaves
+    // dirty_ empty, and only live connections are marked.
+    while (!closing_.empty() || !dirty_.empty()) {
+        for (const ConnectionId id : std::exchange(closing_, {})) {
+            const auto it = findConnection(id);
+            if (it != connections_.end()) {
+                // closeConnection() uses the reason markClosing() recorded.
+                static_cast<void>(closeConnection(it, CloseReason::WriteFailed));
+            }
+        }
+
+        for (const ConnectionId id : std::exchange(dirty_, {})) {
+            const auto it = findConnection(id);
+            if (it == connections_.end()) {
+                continue;
+            }
+            Connection& conn = *it->second;
+            conn.loopState().dirty = false;
+            if (!conn.loopState().closing) {
+                flushConnection(conn);
+            }
+        }
+    }
+}
+
+void Server::flushConnection(Connection& conn) {
+    const OutboundBuffer::FlushResult result = conn.outbound().flush(conn.fd());
+    if (result == OutboundBuffer::FlushResult::Error ||
+        !setWriteArmed(conn, result == OutboundBuffer::FlushResult::Pending)) {
+        markClosing(conn, CloseReason::WriteFailed, strerror(errno));
+    }
+}
+
+bool Server::setWriteArmed(Connection& conn, bool armed) {
+    Connection::LoopState& state = conn.loopState();
+    if (state.write_armed == armed) {
+        return true;
+    }
+    const std::uint32_t mask = armed ? kConnectionEvents | EPOLLOUT : kConnectionEvents;
+    if (!poller_.modify(conn.fd(), mask, conn.id())) {
+        return false;
+    }
+    state.write_armed = armed;
+    return true;
+}
+
+void Server::markClosing(Connection& conn, CloseReason reason, std::string detail) {
+    Connection::LoopState& state = conn.loopState();
+    if (state.closing) {
+        return;
+    }
+    state.closing = reason;
+    state.close_detail = std::move(detail);
+    closing_.push_back(conn.id());
+}
+
+Server::ConnectionMap::iterator Server::findConnection(ConnectionId id) {
+    const auto it = connections_.find(id.fd);
+    if (it != connections_.end() && it->second->id() != id) {
+        return connections_.end();
+    }
+    return it;
 }
 
 void Server::acceptBurst() {
@@ -92,20 +159,27 @@ void Server::backOffListener() {
 }
 
 void Server::handleConnectionEvent(ConnectionId id, std::uint32_t mask) {
-    const auto it = connections_.find(id.fd);
-    if (it == connections_.end() || it->second->id() != id) {
+    const auto it = findConnection(id);
+    if (it == connections_.end()) {
         // Closed earlier in this batch of events, and the fd possibly
         // reused by an accept in the same batch.
         return;
     }
     Connection& conn = *it->second;
+    if (conn.loopState().closing) {
+        return; // reapAndFlush() closes it at the end of this iteration
+    }
 
     if ((mask & (EPOLLERR | EPOLLHUP)) != 0) {
         static_cast<void>(closeConnection(it, CloseReason::ReadClosed));
         return;
     }
 
-    if ((mask & (EPOLLIN | EPOLLRDHUP)) == 0) {
+    if ((mask & EPOLLOUT) != 0) {
+        flushConnection(conn);
+    }
+
+    if (conn.loopState().closing || (mask & (EPOLLIN | EPOLLRDHUP)) == 0) {
         return;
     }
     if (!conn.readFromSocket()) {
@@ -125,5 +199,5 @@ void Server::handleConnectionEvent(ConnectionId id, std::uint32_t mask) {
         return;
     }
 
-    processFrames(id.fd, frames);
+    processFrames(conn, frames);
 }
