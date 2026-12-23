@@ -288,7 +288,7 @@ Still pending or intentionally out of scope:
 - Functional voice channels (metadata-only today — see [`docs/guilds/design.md`](docs/guilds/design.md))
 - A fully general, configurable permission system beyond the three fixed guild roles (Crew/Officer/Captain)
 - Native WebSocket support in the C++ server (the gateway remains the WS↔TCP bridge)
-- Production-grade event loop / scaling concerns
+- Internal API calls off the server's event loop, and horizontal scaling
 - TLS and deployment hardening
 - Desktop client (`desktop/` exists in the repo but isn't the active development path)
 

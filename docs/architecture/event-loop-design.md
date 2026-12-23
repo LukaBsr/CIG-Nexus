@@ -1,10 +1,10 @@
 # Server Event Loop: Readiness-Based I/O and Buffered Writes
 
-**Status: proposed (2026-12-20); steps 1 to 4 of §8 done (2026-12-20, 2026-12-21, 2026-12-21, 2026-12-22), steps 5 to 7 not built.** Design note for
+**Status: proposed (2026-12-20); steps 1 to 5 of §8 done (2026-12-20, 2026-12-21, 2026-12-21, 2026-12-22, 2026-12-23), steps 6 and 7 not built.** Design note for
 [#112](https://github.com/LukaBsr/CIG-Nexus/issues/112) (`status: needs-design`).
 Implements step 2 of the [architecture review's decision](review-2026-12.md#5-decision)
-(Trajectory 1) and fixes findings 2 and 3 of that review. No code exists for
-anything below until this note is reviewed.
+(Trajectory 1) and fixes findings 2 and 3 of that review. Everything below
+is built except the read pause (§3.3, step 6).
 
 This note replaces the polling loop in `Server::start()` with an `epoll`
 loop and gives every connection an outbound buffer flushed on writability.
@@ -72,6 +72,51 @@ with `request_type`, in its place. One case for PR 5 to handle: an unknown
 message type is echoed as sent in `request_type`, so for a request whose
 `type` is itself close to 1 MiB the replacement `ERROR` can also exceed
 the limit.
+
+**2026-12-23:** step 5 of §8 is done. `Server::start()` is the loop of
+§2.1; its parts are in `server/src/ServerEventLoop.cpp`, on top of
+`EpollPoller`, `LoopWaker` and `Timers`, and delivery
+(`server/src/ServerDelivery.cpp`) only appends to each connection's
+`OutboundBuffer`. §1 describes the loop before this step. Not built, or
+built differently:
+
+- **no read pause (§3.3)**, which is step 6. Until then a client that sends
+  many `FETCH_HISTORY` requests without reading the replies is
+  disconnected at the 4 MiB cap instead of being slowed down;
+- **at the cap (§3.4)** `enqueueFrame()` first flushes, and only marks the
+  connection closing if the frame still does not fit. With §3.2's coalesced
+  flush alone, a client that reads normally was disconnected when one read
+  brought in enough requests (62 `FETCH_HISTORY` of 100 messages): their
+  replies are all queued before the first write. A write error found here
+  marks the connection closing, so `connections_` still does not change;
+- **the stall time (§3.4)** counts from the later of the last write and the
+  moment the buffer went from empty to non-empty
+  (`OutboundBuffer::stalled()`), as announced under step 3. A connection
+  found stalled gets one more `flush()` before it is closed: internal API
+  calls still block the loop, so the loop itself may be why nothing was
+  written;
+- **outbound 1 MiB rule** (step 4): checked in `deliverResponses()`, which
+  every reply goes through. An oversized response is sent to none of its
+  recipients and the requester gets the `INTERNAL_ERROR`. `request_type` is
+  truncated at a character boundary when that `ERROR` would not fit (added
+  to the spec). `deliverResponses()` therefore takes the request's type, so
+  §6.1's "unchanged body" does not hold;
+- **shutdown** marks every connection closing before closing the first one,
+  so clients are not sent an offline `PRESENCE_UPDATE` for each other;
+- **`closeConnection()`** still takes an iterator. `reapAndFlush()` finds it
+  with `findConnection(id)`, which also checks the generation. The final
+  flush is `OutboundBuffer::flush()`, so it may take more than one
+  `sendmsg()`. §2.4's `PeerClosed` and `BadFrame` are the existing
+  `ReadClosed` and `FrameError`; `WriteFailed`, `SlowConsumer`, `Stalled`
+  and `Shutdown` are new;
+- **`Timers` (§4)** skips the occurrences of a repeating timer that were
+  missed while the loop was blocked, instead of replaying them;
+- **finding 5** (one bad frame stops the server) was already fixed on
+  `main` by #118; this step only keeps it fixed;
+- **test 2 of §7.2** lowers the cap to 16 KiB, not 64 KiB, and sends
+  characters that JSON escapes to six bytes: 20 messages of 500 plain
+  characters, all the rate limit allows, are only about 14 KB. New test
+  cases were added to three existing test files; no existing case changed.
 
 ---
 
@@ -855,7 +900,7 @@ on its own. Behavior-preserving steps first.
 | 2 | `refactor(server): route every disconnect through closeConnection()` (§5.4 table, first three rows), **done 2026-12-21** | none | none |
 | 3 | `feat(server): OutboundBuffer with partial-write tracking` (class and unit tests only, not wired), **done 2026-12-21** | none | §7.1 |
 | 4 | `docs(protocol): document slow-consumer disconnect` (spec Behavior Note, §3.4; also the outbound 1 MiB rule), **done 2026-12-22** | none (spec only) | none |
-| 5 | `fix(server): readiness-based epoll loop with buffered outbound writes` | yes: fixes findings 2, 3 and 5 | §7.2 tests 1, 2, 3, 5, 6, 7 |
+| 5 | `fix(server): readiness-based epoll loop with buffered outbound writes`, **done 2026-12-23** | yes: fixes findings 2 and 3 (5 was fixed by #118) | §7.2 tests 1, 2, 3, 5, 6, 7 |
 | 6 | `feat(server): pause reads above the outbound high watermark` (§3.3) | yes | §7.2 test 4 |
 | 7 | `chore(server): cleanup` (refresh the stale tick-order comment at `Server.lifecycle.test.cpp:268-325` and `Server.hpp:129-131`) | none | none |
 
