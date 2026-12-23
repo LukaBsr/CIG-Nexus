@@ -187,11 +187,11 @@ void Server::processFrames(Connection& conn, const std::vector<std::vector<uint8
             protocol::Message error = protocol::make_error_message(
                 "PROTOCOL_VIOLATION", "Unknown message type: " + message.type);
             protocol::tag_error_with_request_type(error, message.type);
-            sendMessage(fd, error);
+            static_cast<void>(deliverResponses(fd, message.type, {error}));
             continue;
         }
 
-        const bool identified = deliverResponses(fd, responses);
+        const bool identified = deliverResponses(fd, message.type, responses);
 
         // IDENTIFY hardening (B2): presence is no longer
         // incremented here — it's deferred until this connection's

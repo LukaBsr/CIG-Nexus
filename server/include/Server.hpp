@@ -161,8 +161,11 @@ class Server {
     // Stops early if the connection gets marked closing partway through.
     void processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames);
     // Delivers each response by its scope, in order (defined in
-    // ServerDelivery.cpp). Returns true if any response is IDENTIFIED.
-    bool deliverResponses(int fd, const std::vector<protocol::Message>& responses);
+    // ServerDelivery.cpp). A response over the 1 MiB frame limit goes to
+    // nobody; the requester gets an INTERNAL_ERROR tagged with request_type
+    // instead. Returns true if any response is IDENTIFIED.
+    bool deliverResponses(int fd, const std::string& request_type,
+                          const std::vector<protocol::Message>& responses);
     // After a successful IDENTIFY dispatch: enqueues the post-IDENTIFY
     // hydration load, or, with no internal API client, marks the session
     // ready and applies the presence increment at once (defined in
@@ -180,14 +183,18 @@ class Server {
     // that is gone or marked closing.
     void enqueueFrame(Connection& conn, const EncodedFrame& frame);
     void sendFrame(int fd, const EncodedFrame& frame);
+    // For messages that answer no request. Like broadcastExcluding(), drops
+    // (and logs) one over the 1 MiB frame limit; replies to a request
+    // go through deliverResponses(), which reports it to the requester.
     void sendMessage(int fd, const protocol::Message& message);
     // Delivers to every *identified* connection only. A socket that hasn't
     // completed IDENTIFY has no authenticated session, so it must not see
-    // lobby chat or presence (user ids, online status) either.
-    void broadcast(const protocol::Message& message);
-    // docs/social/friends-dms-design.md §2.5: broadcast() minus a set of
-    // fds to skip — the mechanism presence delivery uses to exclude a
-    // blocked user's connections. Same identified-only delivery rule.
+    // lobby chat or presence (user ids, online status) either. Skips every
+    // fd in excluded_fds.
+    void broadcast(const EncodedFrame& frame, const std::vector<int>& excluded_fds);
+    // docs/social/friends-dms-design.md §2.5: encodes and broadcasts, minus
+    // a set of fds to skip — the mechanism presence delivery uses to exclude
+    // a blocked user's connections. Same identified-only delivery rule.
     void broadcastExcluding(const protocol::Message& message, const std::vector<int>& excluded_fds);
     // Every fd currently identified as any user in blocked_user_ids — the
     // exclusion set for the presence-subject's own PRESENCE_UPDATE

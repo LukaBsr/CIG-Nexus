@@ -1,7 +1,29 @@
 #include "Server.hpp"
+#include "protocol/OutboundLimit.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <string>
 #include <vector>
+
+namespace {
+
+// Null if the payload is over the limit: a frame that large makes the
+// gateway drop the client (shared/protocol/README.md, Transport and Framing).
+EncodedFrame encodeWithinLimit(const protocol::Message& message) {
+    EncodedFrame frame = encodeFrame(message);
+    const std::size_t payload_bytes = frame->size() - sizeof(std::uint32_t);
+    if (payload_bytes > protocol::kMaxPayloadBytes) {
+        std::cerr << "Outbound message over the frame size limit, not sent (type=" << message.type
+                  << ", bytes=" << payload_bytes << ")" << std::endl;
+        return nullptr;
+    }
+    return frame;
+}
+
+} // namespace
 
 void Server::enqueueFrame(Connection& conn, const EncodedFrame& frame) {
     Connection::LoopState& state = conn.loopState();
@@ -43,17 +65,19 @@ void Server::sendFrame(int fd, const EncodedFrame& frame) {
 }
 
 void Server::sendMessage(int fd, const protocol::Message& message) {
-    sendFrame(fd, encodeFrame(message));
-}
-
-void Server::broadcast(const protocol::Message& message) {
-    broadcastExcluding(message, {});
+    if (const EncodedFrame frame = encodeWithinLimit(message)) {
+        sendFrame(fd, frame);
+    }
 }
 
 void Server::broadcastExcluding(const protocol::Message& message,
                                 const std::vector<int>& excluded_fds) {
-    // Encoded once: every recipient's buffer shares the same bytes.
-    const EncodedFrame frame = encodeFrame(message);
+    if (const EncodedFrame frame = encodeWithinLimit(message)) {
+        broadcast(frame, excluded_fds);
+    }
+}
+
+void Server::broadcast(const EncodedFrame& frame, const std::vector<int>& excluded_fds) {
     for (const auto& [fd, conn] : connections_) {
         if (!session_manager_.hasSession(fd)) {
             continue;
@@ -65,7 +89,8 @@ void Server::broadcastExcluding(const protocol::Message& message,
     }
 }
 
-bool Server::deliverResponses(int fd, const std::vector<protocol::Message>& responses) {
+bool Server::deliverResponses(int fd, const std::string& request_type,
+                              const std::vector<protocol::Message>& responses) {
     // docs/guilds/social-presence-design.md §1.9/§6 step 5: a handler
     // may now return more than one Message (different
     // recipients, different payloads) — each is delivered
@@ -73,22 +98,27 @@ bool Server::deliverResponses(int fd, const std::vector<protocol::Message>& resp
     // just run once per element instead of once total.
     bool identified = false;
     for (const auto& response : responses) {
+        // Encoded once, whatever the number of recipients.
+        const EncodedFrame frame = encodeWithinLimit(response);
+        if (!frame) {
+            sendMessage(fd, protocol::make_oversized_response_error(request_type));
+            continue;
+        }
+
         switch (response.scope) {
         case protocol::Scope::BROADCAST:
-            broadcast(response);
+            broadcast(frame, {});
             break;
 
         case protocol::Scope::DIRECT:
-            sendMessage(fd, response);
+            sendFrame(fd, frame);
             break;
 
-        case protocol::Scope::TARGETED: {
-            const EncodedFrame frame = encodeFrame(response);
+        case protocol::Scope::TARGETED:
             for (int target_fd : response.target_fds) {
                 sendFrame(target_fd, frame);
             }
             break;
-        }
         }
 
         if (response.type == "IDENTIFIED") {
