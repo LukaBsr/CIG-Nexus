@@ -1272,6 +1272,13 @@ Every other message type (`LIST_*`, `JOIN_GUILD`, `LEAVE_*`, `SET_MEMBER_ROLE`, 
   [PRESENCE_UPDATE](#presence_update)). The current limits are 4 MiB queued
   and 30 seconds without progress; they are implementation details, not
   protocol guarantees, and may change without a protocol change.
+  A client that sends requests faster than it reads the replies is throttled
+  rather than disconnected: the server stops reading from its connection while
+  too many replies are waiting, and resumes once the client has read most of
+  them. No request is lost or reordered, only delayed. A throttled client that
+  reads nothing at all is still disconnected after the period above, and
+  messages it did not ask for (broadcasts, presence, direct messages) still
+  count toward the limit.
 - The server is authoritative.
 - The gateway is transport-only and does not validate protocol payloads.
 - Valid `CHAT_MESSAGE` responses are broadcast to all identified clients. `BROADCAST` never reaches a connection that hasn't completed `IDENTIFY` — an unauthenticated socket sees no lobby chat and no presence.
