@@ -160,6 +160,8 @@ class Server {
     // delivering each frame's responses before the next frame is parsed.
     // Stops early if the connection gets marked closing partway through.
     void processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames);
+    // Parses and dispatches one frame and delivers its responses.
+    void processFrame(Connection& conn, const std::vector<uint8_t>& frame);
     // Delivers each response by its scope, in order (defined in
     // ServerDelivery.cpp). A response over the 1 MiB frame limit goes to
     // nobody; the requester gets an INTERNAL_ERROR tagged with request_type

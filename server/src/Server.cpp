@@ -164,47 +164,50 @@ void Server::runStartup() {
 }
 
 void Server::processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames) {
-    const int fd = conn.fd();
     for (const auto& frame : frames) {
         if (conn.loopState().closing) {
             return;
         }
+        processFrame(conn, frame);
+    }
+}
 
-        protocol::Message message;
+void Server::processFrame(Connection& conn, const std::vector<uint8_t>& frame) {
+    const int fd = conn.fd();
+    protocol::Message message;
 
-        try {
-            message = protocol::parse_message(frame);
-        } catch (const std::exception& e) {
-            std::cerr << "Parse error (fd=" << fd << "): " << e.what() << std::endl;
-            continue;
-        }
+    try {
+        message = protocol::parse_message(frame);
+    } catch (const std::exception& e) {
+        std::cerr << "Parse error (fd=" << fd << "): " << e.what() << std::endl;
+        return;
+    }
 
-        std::vector<protocol::Message> responses;
-        try {
-            responses = dispatcher_.dispatch(message, fd);
-        } catch (const std::exception& e) {
-            std::cerr << "Dispatch error (fd=" << fd << "): " << e.what() << std::endl;
-            protocol::Message error = protocol::make_error_message(
-                "PROTOCOL_VIOLATION", "Unknown message type: " + message.type);
-            protocol::tag_error_with_request_type(error, message.type);
-            static_cast<void>(deliverResponses(fd, message.type, {error}));
-            continue;
-        }
+    std::vector<protocol::Message> responses;
+    try {
+        responses = dispatcher_.dispatch(message, fd);
+    } catch (const std::exception& e) {
+        std::cerr << "Dispatch error (fd=" << fd << "): " << e.what() << std::endl;
+        protocol::Message error = protocol::make_error_message(
+            "PROTOCOL_VIOLATION", "Unknown message type: " + message.type);
+        protocol::tag_error_with_request_type(error, message.type);
+        static_cast<void>(deliverResponses(fd, message.type, {error}));
+        return;
+    }
 
-        const bool identified = deliverResponses(fd, message.type, responses);
+    const bool identified = deliverResponses(fd, message.type, responses);
 
-        // IDENTIFY hardening (B2): presence is no longer
-        // incremented here — it's deferred until this connection's
-        // async post-IDENTIFY load actually succeeds
-        // (processHydrationResults(), in the post-I/O phase),
-        // since the PRESENCE_UPDATE broadcast needs a real
-        // blocked_user_ids to exclude correctly, not the empty
-        // default a freshly-created Session starts with. This is
-        // also why removeSessionTrackingPresence() no longer
-        // assumes "has a user_id" implies "incremented presence."
-        if (message.type == "IDENTIFY" && identified) {
-            completeIdentify(fd);
-        }
+    // IDENTIFY hardening (B2): presence is no longer
+    // incremented here: it's deferred until this connection's
+    // async post-IDENTIFY load actually succeeds
+    // (processHydrationResults(), in the post-I/O phase),
+    // since the PRESENCE_UPDATE broadcast needs a real
+    // blocked_user_ids to exclude correctly, not the empty
+    // default a freshly-created Session starts with. This is
+    // also why removeSessionTrackingPresence() no longer
+    // assumes "has a user_id" implies "incremented presence."
+    if (message.type == "IDENTIFY" && identified) {
+        completeIdentify(fd);
     }
 }
 
