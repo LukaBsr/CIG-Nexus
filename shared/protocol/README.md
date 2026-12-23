@@ -38,7 +38,11 @@ an `ERROR` with code `INTERNAL_ERROR` instead of the oversized frame, tagged
 with `request_type` like any other request error (see [ERROR](#error)). The
 connection stays open. Sending the oversized frame would drop the client,
 because the gateway closes a connection on which the server sends an invalid
-frame size.
+frame size. When `request_type` is itself so long that this `ERROR` would
+exceed the limit (an unknown message type close to `1 MiB`, echoed back), it
+is truncated at a character boundary so that the `ERROR` fits. An oversized
+response with several recipients is sent to none of them; the client whose
+request produced it gets the `ERROR`.
 
 ## Connection Lifecycle
 
@@ -1162,7 +1166,7 @@ Server to client:
 }
 ```
 
-`request_type` is the `type` of the client request this `ERROR` answers, so a client can tell which of its requests failed — e.g. silently retry a background `MARK_DM_READ` without showing a user-facing error, while still surfacing a failed `DM_SEND`. It is present on every `ERROR` sent in reply to a request, including `PROTOCOL_VIOLATION` for an unknown message type (where it echoes the unknown type as sent). It is absent when there is no request to name: a frame that isn't JSON, isn't an object, or has no string `type` gets no `ERROR` at all (the server logs and drops it), and an unprompted `ERROR` such as `SESSION_CONTEXT_UNAVAILABLE` (see [Asynchronous IDENTIFY Hydration](#asynchronous-identify-hydration)) carries none. Additive: `code` and `message` are unchanged, and a client that ignores `request_type` behaves exactly as before. Set centrally by the server's dispatcher, not per handler, so a new message type gets it automatically. The gateway's own `GATEWAY_ERROR` (see `docs/architecture/gateway-transport.md`) is not a server `ERROR` and does not carry it.
+`request_type` is the `type` of the client request this `ERROR` answers, so a client can tell which of its requests failed — e.g. silently retry a background `MARK_DM_READ` without showing a user-facing error, while still surfacing a failed `DM_SEND`. It is present on every `ERROR` sent in reply to a request, including `PROTOCOL_VIOLATION` for an unknown message type (where it echoes the unknown type as sent, truncated only when the `ERROR` would otherwise exceed the `1 MiB` frame limit, see [Transport and Framing](#transport-and-framing)). It is absent when there is no request to name: a frame that isn't JSON, isn't an object, or has no string `type` gets no `ERROR` at all (the server logs and drops it), and an unprompted `ERROR` such as `SESSION_CONTEXT_UNAVAILABLE` (see [Asynchronous IDENTIFY Hydration](#asynchronous-identify-hydration)) carries none. Additive: `code` and `message` are unchanged, and a client that ignores `request_type` behaves exactly as before. Set centrally by the server's dispatcher, not per handler, so a new message type gets it automatically. The gateway's own `GATEWAY_ERROR` (see `docs/architecture/gateway-transport.md`) is not a server `ERROR` and does not carry it.
 
 Current error codes used by the implementation:
 

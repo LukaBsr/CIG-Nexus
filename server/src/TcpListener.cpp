@@ -40,8 +40,8 @@ void enableKeepalive(int fd) {
     ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
 }
 
-// #120: a sustained fd shortage fails accept() on every loop tick, so the
-// log line for it is held to one per second.
+// #120: during a sustained fd shortage the event loop retries accept() about
+// ten times a second, so the log line for it is held to one per second.
 constexpr std::chrono::seconds kExhaustionLogInterval{1};
 
 } // namespace
@@ -165,8 +165,12 @@ uint16_t TcpListener::bound_port() const {
     return ntohs(addr.sin_port);
 }
 
+int TcpListener::fd() const {
+    return socket_fd_;
+}
+
 AcceptResult TcpListener::accept() {
-    int client_fd = ::accept(socket_fd_, nullptr, nullptr);
+    const int client_fd = ::accept4(socket_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
     if (client_fd == -1) {
         const int err = errno;
         switch (classifyAcceptErrno(err)) {
@@ -181,19 +185,6 @@ AcceptResult TcpListener::accept() {
             break;
         }
         throw std::runtime_error(std::string("Failed to accept connection: ") + strerror(err));
-    }
-
-    // Set client socket to non-blocking
-    int flags = fcntl(client_fd, F_GETFL, 0);
-    if (flags == -1) {
-        close(client_fd);
-        throw std::runtime_error(std::string("Failed to get client flags: ") + strerror(errno));
-    }
-
-    if (fcntl(client_fd, F_SETFL, flags | O_NONBLOCK) == -1) {
-        close(client_fd);
-        throw std::runtime_error(std::string("Failed to set client non-blocking: ") +
-                                 strerror(errno));
     }
 
     enableKeepalive(client_fd);

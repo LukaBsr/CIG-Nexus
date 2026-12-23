@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.20)
 
 project(cig-nexus-server LANGUAGES CXX)
 
+# The event loop is built on epoll and eventfd (EpollPoller.hpp, LoopWaker.hpp).
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "cig-nexus-server builds on Linux only (epoll, eventfd); "
+                        "use Docker on ${CMAKE_SYSTEM_NAME}")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)

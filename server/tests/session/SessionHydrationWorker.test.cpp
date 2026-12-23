@@ -313,3 +313,27 @@ TEST_CASE("SessionHydrationWorker::defaultRetryDelays sums to about a minute",
     }
     CHECK(total == std::chrono::seconds(60));
 }
+
+// docs/architecture/event-loop-design.md §2.5: the event loop blocks until
+// something wakes it, so the callback must run only once the result can be
+// drained; the other way round, the loop would wake, find nothing, and block.
+TEST_CASE("SessionHydrationWorker calls on_result after the result can be drained",
+          "[SessionHydrationWorker]") {
+    RecordingInternalApiClient client;
+    std::atomic<int> notified{0};
+    std::atomic<int> drained_in_callback{0};
+    session::SessionHydrationWorker* worker_ptr = nullptr;
+    session::SessionHydrationWorker worker(&client, fastRetryDelays(1), [&] {
+        drained_in_callback += static_cast<int>(worker_ptr->drainResults().size());
+        ++notified;
+    });
+    worker_ptr = &worker;
+    worker.start();
+
+    worker.enqueue({1, "u_1", "sid-1"});
+    worker.enqueue({2, "u_2", "sid-2"});
+    worker.stop(); // drains the queue, then joins
+
+    CHECK(notified == 2);
+    CHECK(drained_in_callback == 2);
+}

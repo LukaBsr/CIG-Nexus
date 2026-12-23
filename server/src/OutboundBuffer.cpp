@@ -1,5 +1,6 @@
 #include "OutboundBuffer.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstdint>
@@ -7,9 +8,9 @@
 #include <sys/uio.h>
 
 EncodedFrame encodeFrame(std::string_view payload) {
-    // Same prefix as ServerDelivery.cpp's sendMessage(): the size cast to
-    // uint32_t, then htonl. Built into one string so a partial write can
-    // stop anywhere, including inside the prefix, and resume from an offset.
+    // The size cast to uint32_t, then htonl. Built into one string so a
+    // partial write can stop anywhere, including inside the prefix, and
+    // resume from an offset.
     const uint32_t size_be = htonl(static_cast<uint32_t>(payload.size()));
 
     std::string frame;
@@ -24,7 +25,8 @@ EncodedFrame encodeFrame(const protocol::Message& message) {
 }
 
 OutboundBuffer::OutboundBuffer(std::size_t max_bytes)
-    : max_bytes_(max_bytes), last_progress_(std::chrono::steady_clock::now()) {}
+    : max_bytes_(max_bytes), last_progress_(std::chrono::steady_clock::now()),
+      backlog_started_(last_progress_) {}
 
 OutboundBuffer::EnqueueResult OutboundBuffer::enqueue(EncodedFrame frame) {
     if (!frame || frame->empty()) {
@@ -36,6 +38,9 @@ OutboundBuffer::EnqueueResult OutboundBuffer::enqueue(EncodedFrame frame) {
         return EnqueueResult::OverCap;
     }
 
+    if (frames_.empty()) {
+        backlog_started_ = std::chrono::steady_clock::now();
+    }
     queued_bytes_ += frame->size();
     frames_.push_back(std::move(frame));
     return EnqueueResult::Queued;
@@ -58,8 +63,9 @@ OutboundBuffer::FlushResult OutboundBuffer::flush(int fd) {
         msg.msg_iovlen = count;
 
         // MSG_NOSIGNAL: a peer that reset the connection would otherwise
-        // raise SIGPIPE, whose default disposition terminates the process
-        // (the same protection ServerDelivery.cpp's send_all() documents).
+        // raise SIGPIPE, whose default disposition terminates the process.
+        // Delivery routinely writes to sockets whose peer is already gone,
+        // so that has to be a normal Error result.
         // MSG_DONTWAIT: flush() must never block the loop, even if the fd
         // was left in blocking mode.
         const ssize_t sent = ::sendmsg(fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -117,4 +123,9 @@ std::size_t OutboundBuffer::frontOffset() const {
 
 std::chrono::steady_clock::time_point OutboundBuffer::lastProgress() const {
     return last_progress_;
+}
+
+bool OutboundBuffer::stalled(std::chrono::steady_clock::time_point now,
+                             std::chrono::steady_clock::duration timeout) const {
+    return !frames_.empty() && now - std::max(last_progress_, backlog_started_) >= timeout;
 }

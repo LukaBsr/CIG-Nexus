@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -66,9 +67,14 @@ struct SessionHydrationResult {
 // faster schedule.
 class SessionHydrationWorker {
   public:
+    // `on_result` is called on the worker thread, with no lock held, after
+    // each result becomes visible to drainResults(). Server passes its
+    // LoopWaker::notify(), since the event loop blocks until something wakes
+    // it; the worker itself knows nothing about the loop.
     explicit SessionHydrationWorker(
         http::InternalApiClient* client,
-        std::vector<std::chrono::milliseconds> retry_delays = defaultRetryDelays());
+        std::vector<std::chrono::milliseconds> retry_delays = defaultRetryDelays(),
+        std::function<void()> on_result = {});
     ~SessionHydrationWorker();
 
     SessionHydrationWorker(const SessionHydrationWorker&) = delete;
@@ -89,7 +95,7 @@ class SessionHydrationWorker {
     void enqueue(SessionHydrationJob job);
 
     // Thread-safe. Returns and clears every result completed since the
-    // last call — the main loop calls this once per tick. Never blocks;
+    // last call — the main loop calls this once per iteration. Never blocks;
     // returns an empty vector if nothing has completed yet.
     std::vector<SessionHydrationResult> drainResults();
 
@@ -98,6 +104,7 @@ class SessionHydrationWorker {
 
     http::InternalApiClient* client_;
     std::vector<std::chrono::milliseconds> retry_delays_;
+    std::function<void()> on_result_;
     std::thread worker_thread_;
     bool running_ = false;
 

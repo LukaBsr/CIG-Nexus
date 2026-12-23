@@ -1,0 +1,253 @@
+#include "Server.hpp"
+
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <exception>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <sys/socket.h>
+#include <utility>
+#include <vector>
+
+namespace {
+
+// docs/architecture/event-loop-design.md §2.3: a reconnect storm is absorbed
+// in a few iterations without keeping the loop from existing connections.
+constexpr int kMaxAcceptsPerWakeup = 64;
+
+// §2.3.1: how long the listener is left alone after EMFILE and the like.
+constexpr std::chrono::milliseconds kAcceptBackoff{100};
+
+// §3.4, §4: how often write-armed connections are checked for a stall.
+constexpr std::chrono::seconds kStallCheckInterval{1};
+
+constexpr std::uint32_t kConnectionEvents = EPOLLIN | EPOLLRDHUP;
+
+} // namespace
+
+void Server::handleEvent(const EpollPoller::Event& event) {
+    if (event.id == EpollPoller::kListenerId) {
+        acceptBurst();
+    } else if (event.id == EpollPoller::kWakeId) {
+        // Only ends the wait. What it announced (hydration results,
+        // running_) is looked at on every iteration anyway.
+        waker_.drain();
+    } else {
+        handleConnectionEvent(event.id, event.mask);
+    }
+}
+
+void Server::runPostIoPhase() {
+    processHydrationResults();
+    timers_.runDue(Timers::Clock::now());
+    reapAndFlush();
+}
+
+void Server::reapAndFlush() {
+    // Terminates: a pass either closes at least one connection or leaves
+    // dirty_ empty, and only live connections are marked.
+    while (!closing_.empty() || !dirty_.empty()) {
+        for (const ConnectionId id : std::exchange(closing_, {})) {
+            const auto it = findConnection(id);
+            if (it != connections_.end()) {
+                // closeConnection() uses the reason markClosing() recorded.
+                static_cast<void>(closeConnection(it, CloseReason::WriteFailed));
+            }
+        }
+
+        for (const ConnectionId id : std::exchange(dirty_, {})) {
+            const auto it = findConnection(id);
+            if (it == connections_.end()) {
+                continue;
+            }
+            Connection& conn = *it->second;
+            conn.loopState().dirty = false;
+            if (!conn.loopState().closing) {
+                flushConnection(conn);
+            }
+        }
+    }
+}
+
+void Server::flushConnection(Connection& conn) {
+    const OutboundBuffer::FlushResult result = conn.outbound().flush(conn.fd());
+    if (result == OutboundBuffer::FlushResult::Error ||
+        !setWriteArmed(conn, result == OutboundBuffer::FlushResult::Pending)) {
+        markClosing(conn, CloseReason::WriteFailed, strerror(errno));
+    }
+}
+
+bool Server::setWriteArmed(Connection& conn, bool armed) {
+    Connection::LoopState& state = conn.loopState();
+    if (state.write_armed == armed) {
+        return true;
+    }
+    const std::uint32_t mask = armed ? kConnectionEvents | EPOLLOUT : kConnectionEvents;
+    if (!poller_.modify(conn.fd(), mask, conn.id())) {
+        return false;
+    }
+    trackWriteArmed(conn, armed);
+    if (armed) {
+        ++outbound_arm_count_;
+    }
+    return true;
+}
+
+void Server::trackWriteArmed(Connection& conn, bool armed) {
+    conn.loopState().write_armed = armed;
+    if (armed) {
+        write_armed_.insert(conn.fd());
+    } else {
+        write_armed_.erase(conn.fd());
+    }
+
+    // The timer exists only while there is a backlog to watch, so an idle
+    // server does not wake up for it.
+    if (!write_armed_.empty() && !stall_timer_) {
+        stall_timer_ = timers_.scheduleRepeating(Timers::Clock::now() + kStallCheckInterval,
+                                                 kStallCheckInterval, [this] { checkStalled(); });
+    } else if (write_armed_.empty() && stall_timer_) {
+        timers_.cancel(*stall_timer_);
+        stall_timer_.reset();
+    }
+}
+
+void Server::checkStalled() {
+    // A copy: flushConnection() can disarm, which changes write_armed_.
+    const std::vector<int> armed(write_armed_.begin(), write_armed_.end());
+    for (const int fd : armed) {
+        Connection& conn = *connections_.at(fd);
+        if (conn.loopState().closing ||
+            !conn.outbound().stalled(Timers::Clock::now(), stall_timeout_)) {
+            continue;
+        }
+        // The loop itself may have been blocked for that long (internal API
+        // calls still run on it), in which case the peer had no chance to
+        // take anything. Offer the data once more before giving up on it.
+        flushConnection(conn);
+        if (conn.outbound().stalled(Timers::Clock::now(), stall_timeout_)) {
+            markClosing(conn, CloseReason::Stalled);
+        }
+    }
+}
+
+void Server::markClosing(Connection& conn, CloseReason reason, std::string detail) {
+    Connection::LoopState& state = conn.loopState();
+    if (state.closing) {
+        return;
+    }
+    state.closing = reason;
+    state.close_detail = std::move(detail);
+    closing_.push_back(conn.id());
+}
+
+Server::ConnectionMap::iterator Server::findConnection(ConnectionId id) {
+    const auto it = connections_.find(id.fd);
+    if (it != connections_.end() && it->second->id() != id) {
+        return connections_.end();
+    }
+    return it;
+}
+
+void Server::acceptBurst() {
+    for (int i = 0; i < kMaxAcceptsPerWakeup; ++i) {
+        // #120: only a broken listener throws, which ends start().
+        const AcceptResult accepted = listener_.accept();
+        switch (accepted.status) {
+        case AcceptResult::Status::Accepted:
+            addConnection(accepted.fd);
+            break;
+        case AcceptResult::Status::Transient:
+            break; // the next pending connection may be fine
+        case AcceptResult::Status::NoPending:
+            return;
+        case AcceptResult::Status::ResourceExhausted:
+            backOffListener();
+            return;
+        }
+    }
+}
+
+void Server::addConnection(int fd) {
+    if (socket_send_buffer_) {
+        const int bytes = *socket_send_buffer_;
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+    }
+
+    if (++last_generation_ == 0) {
+        ++last_generation_; // 0 is reserved, see EpollPoller
+    }
+    auto connection = std::make_unique<Connection>(fd, last_generation_, max_outbound_bytes_);
+
+    if (!poller_.add(fd, kConnectionEvents, connection->id())) {
+        // Out of kernel memory or epoll watches: refuse this client (its
+        // Connection closes the fd here) and keep serving the others.
+        std::cerr << "Failed to register client (fd=" << fd << "): " << strerror(errno)
+                  << ", closing connection" << std::endl;
+        return;
+    }
+
+    std::cout << "Client connected (fd=" << fd << ")" << std::endl;
+    connections_.emplace(fd, std::move(connection));
+}
+
+void Server::backOffListener() {
+    const auto watchListener = [this](std::uint32_t mask) {
+        if (!poller_.modify(listener_.fd(), mask, EpollPoller::kListenerId)) {
+            throw std::runtime_error(std::string("Failed to update listener in epoll: ") +
+                                     strerror(errno));
+        }
+    };
+
+    watchListener(0);
+    timers_.scheduleOnce(Timers::Clock::now() + kAcceptBackoff,
+                         [watchListener] { watchListener(EPOLLIN); });
+}
+
+void Server::handleConnectionEvent(ConnectionId id, std::uint32_t mask) {
+    const auto it = findConnection(id);
+    if (it == connections_.end()) {
+        // Closed earlier in this batch of events, and the fd possibly
+        // reused by an accept in the same batch.
+        return;
+    }
+    Connection& conn = *it->second;
+    if (conn.loopState().closing) {
+        return; // reapAndFlush() closes it at the end of this iteration
+    }
+
+    if ((mask & (EPOLLERR | EPOLLHUP)) != 0) {
+        static_cast<void>(closeConnection(it, CloseReason::ReadClosed));
+        return;
+    }
+
+    if ((mask & EPOLLOUT) != 0) {
+        flushConnection(conn);
+    }
+
+    if (conn.loopState().closing || (mask & (EPOLLIN | EPOLLRDHUP)) == 0) {
+        return;
+    }
+    if (!conn.readFromSocket()) {
+        static_cast<void>(closeConnection(it, CloseReason::ReadClosed));
+        return;
+    }
+
+    // FrameDecoder throws on a zero or larger-than-1-MiB length prefix.
+    // That is one client's protocol violation: drop that connection through
+    // the same path as a read failure instead of letting the exception end
+    // start() for everyone (#117).
+    std::vector<std::vector<uint8_t>> frames;
+    try {
+        frames = conn.pollFrames();
+    } catch (const std::exception& e) {
+        static_cast<void>(closeConnection(it, CloseReason::FrameError, e.what()));
+        return;
+    }
+
+    processFrames(conn, frames);
+}

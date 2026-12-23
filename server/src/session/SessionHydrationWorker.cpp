@@ -10,8 +10,9 @@ std::vector<std::chrono::milliseconds> SessionHydrationWorker::defaultRetryDelay
 }
 
 SessionHydrationWorker::SessionHydrationWorker(http::InternalApiClient* client,
-                                               std::vector<std::chrono::milliseconds> retry_delays)
-    : client_(client), retry_delays_(std::move(retry_delays)) {}
+                                               std::vector<std::chrono::milliseconds> retry_delays,
+                                               std::function<void()> on_result)
+    : client_(client), retry_delays_(std::move(retry_delays)), on_result_(std::move(on_result)) {}
 
 SessionHydrationWorker::~SessionHydrationWorker() {
     stop();
@@ -85,6 +86,9 @@ void SessionHydrationWorker::run() {
         {
             std::lock_guard<std::mutex> lock(output_mutex_);
             output_queue_.push_back(std::move(result));
+        }
+        if (on_result_) {
+            on_result_();
         }
     }
 }

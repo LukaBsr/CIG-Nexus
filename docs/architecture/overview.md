@@ -90,6 +90,20 @@ Responsible for:
 - tracking online/offline presence per user
 - friends, blocking, and direct messages
 
+#### I/O model
+
+One thread runs a level-triggered `epoll` loop and owns all state: sockets,
+sessions, presence, the guild cache. It sleeps until a socket is ready, a
+timer is due (the 30 s revocation poll, for example), or a worker thread
+wakes it through an `eventfd`. Handlers never write to a socket. Their
+messages are appended to each recipient's outbound buffer and flushed at the
+end of the iteration, so a client that reads slowly delays nobody else; one
+with 4 MiB unread, or that takes nothing for 30 s, is disconnected. Most
+internal API calls still run on this thread, so a slow one delays every
+connection
+([#113](https://github.com/LukaBsr/CIG-Nexus/issues/113)). Design:
+[event-loop-design.md](event-loop-design.md).
+
 ## Internal API: Next.js Owns Postgres
 
 A fourth boundary exists that the diagram above doesn't show, since it isn't
@@ -236,6 +250,7 @@ Desktop integration is not the primary active path at this stage.
 - See [../../gateway/README.md](../../gateway/README.md) for gateway implementation notes.
 - See [../../server/README.md](../../server/README.md) for backend implementation details.
 - See [gateway-transport.md](gateway-transport.md) for the gateway's transport contract.
+- See [event-loop-design.md](event-loop-design.md) for the server's event loop and outbound buffering.
 - See [../guilds/design.md](../guilds/design.md) for the guilds/channels feature's design rationale.
 - See [../guilds/social-presence-design.md](../guilds/social-presence-design.md) for guild invites, roster/roles, presence, and message persistence.
 - See [../auth/discord-design.md](../auth/discord-design.md) for the Discord OAuth2 + Postgres persistence design, including the internal-API write-through cache pattern.

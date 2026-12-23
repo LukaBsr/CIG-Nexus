@@ -2,11 +2,12 @@
 #include "protocol/MessageBuilders.hpp"
 #include "protocol/MessageParser.hpp"
 
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
-#include <thread>
 #include <vector>
 
 Server::Server(uint16_t port) : port_(port), running_(false), listener_(port) {
@@ -82,7 +83,7 @@ void Server::setInternalApiClient(std::unique_ptr<http::InternalApiClient> clien
     // processHydrationResults(), which drains it) fully own the
     // post-IDENTIFY load instead.
     hydration_worker_ = std::make_unique<session::SessionHydrationWorker>(
-        internal_api_client_.get(), hydration_retry_delays_);
+        internal_api_client_.get(), hydration_retry_delays_, [this] { waker_.notify(); });
 }
 
 void Server::setHydrationRetryDelaysForTesting(std::vector<std::chrono::milliseconds> delays) {
@@ -93,6 +94,20 @@ void Server::setRevocationPollIntervalForTesting(std::chrono::milliseconds inter
     revocation_poll_interval_ = interval;
 }
 
+void Server::setOutboundLimitsForTesting(std::size_t max_outbound_bytes,
+                                         std::chrono::milliseconds stall_timeout) {
+    max_outbound_bytes_ = max_outbound_bytes;
+    stall_timeout_ = stall_timeout;
+}
+
+void Server::setSocketSendBufferForTesting(int bytes) {
+    socket_send_buffer_ = bytes;
+}
+
+std::uint64_t Server::outboundArmCountForTesting() const {
+    return outbound_arm_count_;
+}
+
 void Server::start() {
     if (running_) {
         throw std::runtime_error("Server is already running");
@@ -100,42 +115,16 @@ void Server::start() {
 
     runStartup();
 
+    // docs/architecture/event-loop-design.md §2.1. Nothing here sleeps: the
+    // wait ends on socket readiness, on waker_ (a finished hydration job,
+    // stop()) or at the next timer deadline.
+    EpollPoller::Events events;
     while (running_) {
-        // #120: every status but Accepted means "no new connection this
-        // tick"; the next tick retries. Only a broken listener throws.
-        const AcceptResult accepted = listener_.accept();
-        if (accepted.status == AcceptResult::Status::Accepted) {
-            std::cout << "Client connected (fd=" << accepted.fd << ")" << std::endl;
-            connections_.emplace(accepted.fd, std::make_unique<Connection>(accepted.fd));
+        poller_.wait(events, timers_.timeoutUntilNextDeadline(Timers::Clock::now()));
+        for (const EpollPoller::Event& event : events) {
+            handleEvent(event);
         }
-
-        for (auto it = connections_.begin(); it != connections_.end();) {
-            auto& [fd, conn] = *it;
-
-            if (!conn->readFromSocket()) {
-                it = closeConnection(it, CloseReason::ReadClosed);
-                continue;
-            }
-
-            // FrameDecoder throws on a zero or larger-than-1-MiB length
-            // prefix. That is one client's protocol violation: drop that
-            // connection through the same path as a read failure instead
-            // of letting the exception end start() for everyone (#117).
-            std::vector<std::vector<uint8_t>> frames;
-            try {
-                frames = conn->pollFrames();
-            } catch (const std::exception& e) {
-                it = closeConnection(it, CloseReason::FrameError, e.what());
-                continue;
-            }
-
-            processFrames(fd, frames);
-            ++it;
-        }
-
-        runPeriodicWork();
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        runPostIoPhase();
     }
 
     runShutdown();
@@ -160,11 +149,27 @@ void Server::runStartup() {
     // empty and only the *next* interval tick would repopulate it.
     // Mirrors hydrateGuildCatalog()'s immediate-call pattern above.
     pollRevocationCache();
-    last_revocation_poll_ = std::chrono::steady_clock::now();
+
+    // design doc §9: pull-based revocation cache, polled on an interval
+    // rather than a network call per IDENTIFY. Also sweeps already-
+    // connected sessions so an explicit revocation disconnects them
+    // within one poll interval, not just blocks *new* identifies.
+    timers_.scheduleRepeating(Timers::Clock::now() + revocation_poll_interval_,
+                              revocation_poll_interval_, [this] { pollRevocationCache(); });
+
+    if (!poller_.add(listener_.fd(), EPOLLIN, EpollPoller::kListenerId) ||
+        !poller_.add(waker_.fd(), EPOLLIN, EpollPoller::kWakeId)) {
+        throw std::runtime_error(std::string("Failed to register with epoll: ") + strerror(errno));
+    }
 }
 
-void Server::processFrames(int fd, const std::vector<std::vector<uint8_t>>& frames) {
+void Server::processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames) {
+    const int fd = conn.fd();
     for (const auto& frame : frames) {
+        if (conn.loopState().closing) {
+            return;
+        }
+
         protocol::Message message;
 
         try {
@@ -182,16 +187,16 @@ void Server::processFrames(int fd, const std::vector<std::vector<uint8_t>>& fram
             protocol::Message error = protocol::make_error_message(
                 "PROTOCOL_VIOLATION", "Unknown message type: " + message.type);
             protocol::tag_error_with_request_type(error, message.type);
-            sendMessage(fd, error);
+            static_cast<void>(deliverResponses(fd, message.type, {error}));
             continue;
         }
 
-        const bool identified = deliverResponses(fd, responses);
+        const bool identified = deliverResponses(fd, message.type, responses);
 
         // IDENTIFY hardening (B2): presence is no longer
         // incremented here — it's deferred until this connection's
         // async post-IDENTIFY load actually succeeds
-        // (processHydrationResults(), below the connections_ loop),
+        // (processHydrationResults(), in the post-I/O phase),
         // since the PRESENCE_UPDATE broadcast needs a real
         // blocked_user_ids to exclude correctly, not the empty
         // default a freshly-created Session starts with. This is
@@ -203,20 +208,6 @@ void Server::processFrames(int fd, const std::vector<std::vector<uint8_t>>& fram
     }
 }
 
-void Server::runPeriodicWork() {
-    processHydrationResults();
-
-    // design doc §9: pull-based revocation cache, polled on an interval
-    // rather than a network call per IDENTIFY. Also sweeps already-
-    // connected sessions so an explicit revocation disconnects them
-    // within one poll interval, not just blocks *new* identifies.
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last_revocation_poll_ >= revocation_poll_interval_) {
-        pollRevocationCache();
-        last_revocation_poll_ = now;
-    }
-}
-
 void Server::runShutdown() {
     if (message_worker_) {
         message_worker_->stop();
@@ -225,11 +216,22 @@ void Server::runShutdown() {
         hydration_worker_->stop();
     }
 
+    // All marked before the first one closes, so nobody is sent an offline
+    // PRESENCE_UPDATE for each of the others on the way out.
+    for (const auto& entry : connections_) {
+        markClosing(*entry.second, CloseReason::Shutdown);
+    }
+    reapAndFlush();
+
     std::cout << "CIG Nexus Server stopped" << std::endl;
 }
 
 void Server::stop() {
+    // Called from main.cpp's signal handler and, in tests, from another
+    // thread: a lock-free atomic store and one write(2), nothing else.
+    static_assert(std::atomic<bool>::is_always_lock_free);
     running_ = false;
+    waker_.notify();
 }
 
 uint16_t Server::bound_port() const {

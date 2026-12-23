@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -223,4 +224,40 @@ TEST_CASE("Server keeps running and serving clients while accept() fails with EM
     ::close(fresh);
     ::close(waiting);
     ::close(identified);
+}
+
+// docs/architecture/event-loop-design.md §2.3.1: while accept() fails with
+// EMFILE the connection stays in the backlog and the listener stays readable,
+// so a loop that kept watching it would use a full core.
+TEST_CASE("Server backs off instead of spinning while accept() fails with EMFILE") {
+    const auto cpuTime = [] {
+        timespec ts{};
+        ::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+        return std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec);
+    };
+
+    Server server(0);
+    ServerThread running(server);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const int waiting = makeClientSocket();
+    REQUIRE(waiting >= 0);
+    std::chrono::nanoseconds used{0};
+    {
+        FdTableExhaustion exhaustion;
+        REQUIRE(exhaustion.exhausted());
+        REQUIRE(connectLoopback(waiting, server.bound_port()));
+        send_framed(waiting, kHello);
+
+        // The test thread sleeps, so this is the server thread's CPU time:
+        // close to 1 s if it spins, a few retries' worth if it does not.
+        const auto before = cpuTime();
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        used = cpuTime() - before;
+    }
+    CHECK(used < std::chrono::milliseconds(250));
+
+    CHECK(frameType(recv_framed(waiting)) == "WELCOME");
+    CHECK_FALSE(running.startThrew());
+    ::close(waiting);
 }

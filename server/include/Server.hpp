@@ -2,7 +2,10 @@
 #define CIG_NEXUS_SERVER_HPP
 
 #include "Connection.hpp"
+#include "EpollPoller.hpp"
+#include "LoopWaker.hpp"
 #include "TcpListener.hpp"
+#include "Timers.hpp"
 
 #include "protocol/MessageDispatcher.hpp"
 #include "protocol/handlers/BlockHandler.hpp"
@@ -28,11 +31,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 class Server {
   public:
@@ -65,12 +71,31 @@ class Server {
     // Test-only hook: overrides the 30s default interval between
     // revocation-cache polls (design doc §9), so a test can watch the
     // sweep in disconnectRevokedSessions() close a live connection without
-    // waiting 30s. Must be called before start(): runPeriodicWork() reads
-    // the interval on the server thread, and this setter is not
-    // synchronized with it.
+    // waiting 30s. Must be called before start(): runStartup() reads the
+    // interval on the server thread to schedule the poll timer, and this
+    // setter is not synchronized with it. Must be positive.
     void setRevocationPollIntervalForTesting(std::chrono::milliseconds interval);
 
+    // Test-only hooks for docs/architecture/event-loop-design.md §3.4, so a
+    // test can reach the outbound limits with little data and little
+    // waiting. All must be called before start(), like the ones above.
+    //
+    // Overrides OutboundBuffer::kMaxOutboundBytes and kStallTimeout. The
+    // stall check itself still runs once a second.
+    void setOutboundLimitsForTesting(std::size_t max_outbound_bytes,
+                                     std::chrono::milliseconds stall_timeout);
+    // Sets SO_SNDBUF on accepted sockets, which also turns off the kernel's
+    // send buffer autotuning, so a client that does not read causes EAGAIN
+    // after a few KiB.
+    void setSocketSendBufferForTesting(int bytes);
+    // How many times a connection was armed for EPOLLOUT, that is, how often
+    // a flush hit EAGAIN on a connection without a backlog. Lets a test
+    // assert that it happened. Safe from any thread, at any time.
+    std::uint64_t outboundArmCountForTesting() const;
+
+    // Runs the event loop on the calling thread until stop().
     void start();
+    // Safe from another thread and from a signal handler.
     void stop();
     uint16_t bound_port() const;
 
@@ -80,42 +105,96 @@ class Server {
     // handlers have been wired to their dependencies.
     void registerRoutes();
 
-    // start()'s phases, in the order one run calls them. start() keeps the
-    // accept step and the per-connection read loop itself. closeConnection()
-    // (below) is the only function that erases from connections_; it takes
-    // the iterator to erase and returns the next one, so a loop that closes
-    // connections while iterating stays valid. None of the functions below
-    // inserts into or erases from connections_.
+    // start()'s phases, in the order one run calls them. addConnection() is
+    // the only function that inserts into connections_, and closeConnection()
+    // (below) the only one that erases from it; it takes the iterator to
+    // erase and returns the next one, so a loop that closes connections while
+    // iterating stays valid. Handlers and delivery (processFrames() and
+    // everything it calls) do neither.
     //
-    // Listener start, catalog and sequence hydration, worker start, and the
-    // immediate first revocation poll.
+    // Listener start, catalog and sequence hydration, worker start, the
+    // immediate first revocation poll and its timer, then epoll registration
+    // of the listener and waker_.
     void runStartup();
+
+    // docs/architecture/event-loop-design.md §2.3 to §2.4 and §5.6 (defined
+    // in ServerEventLoop.cpp). handleEvent() routes one epoll event;
+    // runPostIoPhase() runs once per iteration, after all of them: hydration
+    // results, then due timers, then reapAndFlush(), last so that everything
+    // the iteration produced is written before the loop blocks again.
+    void handleEvent(const EpollPoller::Event& event);
+    void runPostIoPhase();
+    // Accepts until the backlog is empty or kMaxAcceptsPerWakeup is reached.
+    void acceptBurst();
+    void addConnection(int fd);
+    // §2.3.1: after ResourceExhausted the pending connection stays in the
+    // backlog, so the listener stays readable and the loop would spin on it.
+    // Stops watching it and starts again from a one-shot timer.
+    void backOffListener();
+    // Flushes if writable, then reads, extracts and processes frames, or
+    // closes the connection. Drops an event whose generation is not the
+    // current connection's (fd reuse).
+    void handleConnectionEvent(ConnectionId id, std::uint32_t mask);
+
+    // The write side of the loop (§3.2, §5.4; ServerEventLoop.cpp).
+    // Closes every connection marked closing and flushes every dirty one,
+    // until neither is left: a close queues offline PRESENCE_UPDATEs for
+    // others, and a flush can find a dead socket.
+    void reapAndFlush();
+    // Writes what the socket takes now, then arms EPOLLOUT if some is left,
+    // disarms it if none is, or marks the connection closing on an error.
+    void flushConnection(Connection& conn);
+    [[nodiscard]] bool setWriteArmed(Connection& conn, bool armed);
+    // The bookkeeping half of setWriteArmed(), without the epoll call: keeps
+    // write_armed_, and the stall timer that runs only while it has entries.
+    void trackWriteArmed(Connection& conn, bool armed);
+    // §3.4: marks closing every write-armed connection without progress for
+    // stall_timeout_.
+    void checkStalled();
+    // For a connection found broken where connections_ must not change (while
+    // delivering, or iterating): the next reapAndFlush(), in the same
+    // iteration, runs closeConnection(). The first reason given wins.
+    void markClosing(Connection& conn, CloseReason reason, std::string detail = {});
+
     // Parses and dispatches one connection's decoded frames, in order,
     // delivering each frame's responses before the next frame is parsed.
-    void processFrames(int fd, const std::vector<std::vector<uint8_t>>& frames);
+    // Stops early if the connection gets marked closing partway through.
+    void processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames);
     // Delivers each response by its scope, in order (defined in
-    // ServerDelivery.cpp). Returns true if any response is IDENTIFIED.
-    bool deliverResponses(int fd, const std::vector<protocol::Message>& responses);
+    // ServerDelivery.cpp). A response over the 1 MiB frame limit goes to
+    // nobody; the requester gets an INTERNAL_ERROR tagged with request_type
+    // instead. Returns true if any response is IDENTIFIED.
+    bool deliverResponses(int fd, const std::string& request_type,
+                          const std::vector<protocol::Message>& responses);
     // After a successful IDENTIFY dispatch: enqueues the post-IDENTIFY
     // hydration load, or, with no internal API client, marks the session
     // ready and applies the presence increment at once (defined in
     // ServerSessionLifecycle.cpp).
     void completeIdentify(int fd);
-    // Once per tick, after every connection was read: drains hydration
-    // results, then runs the interval-gated revocation poll.
-    void runPeriodicWork();
-    // Stops the persistence and hydration workers after the loop exits.
+    // After the loop exits: stops the persistence and hydration workers, then
+    // closes every connection.
     void runShutdown();
 
-    // Network send helpers
-    bool sendMessage(int fd, const protocol::Message& message);
+    // Delivery. Everything goes through enqueueFrame(), which appends to the
+    // connection's outbound buffer and never changes connections_;
+    // reapAndFlush() writes it out at the end of the iteration. Only a frame
+    // that would exceed the cap makes it flush at once; if the frame still
+    // does not fit, the connection is marked closing. No-op for a connection
+    // that is gone or marked closing.
+    void enqueueFrame(Connection& conn, const EncodedFrame& frame);
+    void sendFrame(int fd, const EncodedFrame& frame);
+    // For messages that answer no request. Like broadcastExcluding(), drops
+    // (and logs) one over the 1 MiB frame limit; replies to a request
+    // go through deliverResponses(), which reports it to the requester.
+    void sendMessage(int fd, const protocol::Message& message);
     // Delivers to every *identified* connection only. A socket that hasn't
     // completed IDENTIFY has no authenticated session, so it must not see
-    // lobby chat or presence (user ids, online status) either.
-    void broadcast(const protocol::Message& message);
-    // docs/social/friends-dms-design.md §2.5: broadcast() minus a set of
-    // fds to skip — the mechanism presence delivery uses to exclude a
-    // blocked user's connections. Same identified-only delivery rule.
+    // lobby chat or presence (user ids, online status) either. Skips every
+    // fd in excluded_fds.
+    void broadcast(const EncodedFrame& frame, const std::vector<int>& excluded_fds);
+    // docs/social/friends-dms-design.md §2.5: encodes and broadcasts, minus
+    // a set of fds to skip — the mechanism presence delivery uses to exclude
+    // a blocked user's connections. Same identified-only delivery rule.
     void broadcastExcluding(const protocol::Message& message, const std::vector<int>& excluded_fds);
     // Every fd currently identified as any user in blocked_user_ids — the
     // exclusion set for the presence-subject's own PRESENCE_UPDATE
@@ -155,22 +234,20 @@ class Server {
     void removeSessionTrackingPresence(int fd);
 
     using ConnectionMap = std::unordered_map<int, std::unique_ptr<Connection>>;
-    // Why a connection is being closed. Selects the log line
-    // closeConnection() writes, so every call site keeps its own text.
-    enum class CloseReason {
-        ReadClosed,      // readFromSocket() failed: EOF or socket error
-        FrameError,      // FrameDecoder rejected a length prefix (#118)
-        Revoked,         // revocation sweep matched the session
-        HydrationFailed, // post-IDENTIFY load exhausted its retries
-    };
+    // end() if that connection is gone, even if its fd is in use again.
+    ConnectionMap::iterator findConnection(ConnectionId id);
     // docs/architecture/event-loop-design.md §5.4: the one disconnect path,
-    // and the only function that erases from connections_. Logs the reason,
-    // runs removeSessionTrackingPresence(), then erases `it` and returns the
-    // next iterator (std::unordered_map::erase semantics), so callers that
-    // iterate connections_ continue from the return value instead of using
-    // `it` again. `it` stays valid across removeSessionTrackingPresence()
-    // because that path only reads connections_. `detail` is appended to
-    // the FrameError log line and ignored otherwise.
+    // and the only function that erases from connections_. Logs the reason
+    // (the one given to markClosing(), if it was called), writes what the
+    // socket still takes of the queued frames, removes the fd from epoll,
+    // runs removeSessionTrackingPresence(), then erases `it` (~Connection
+    // closes the fd) and returns the next iterator
+    // (std::unordered_map::erase semantics), so callers that iterate
+    // connections_ continue from the return value instead of using `it`
+    // again. `it` stays valid across removeSessionTrackingPresence() because
+    // that path never inserts into or erases from connections_; it only
+    // queues frames on other connections. `detail` is part of the
+    // FrameError and WriteFailed log lines and ignored otherwise.
     [[nodiscard]] ConnectionMap::iterator
     closeConnection(ConnectionMap::iterator it, CloseReason reason, std::string_view detail = {});
     // IDENTIFY hardening (B2): drains session::SessionHydrationWorker's
@@ -182,15 +259,37 @@ class Server {
     // IDENTIFY deferred. A failed result (retry budget exhausted) sends
     // SESSION_CONTEXT_UNAVAILABLE and force-closes the connection, per
     // shared/protocol/README.md's Asynchronous IDENTIFY Hydration section
-    // — called once per main-loop tick, unconditionally (unlike the
-    // interval-gated revocation poll, draining an empty queue costs
-    // nothing).
+    // — called once per event-loop iteration, unconditionally (draining an
+    // empty queue costs nothing); the worker wakes the loop through waker_
+    // when it has a result.
     void processHydrationResults();
 
     // Server runtime state
     uint16_t port_;
     std::atomic<bool> running_;
     TcpListener listener_;
+
+    // The event loop (docs/architecture/event-loop-design.md §2, §4), used
+    // by the loop thread only, except waker_.notify(). waker_ is declared
+    // before hydration_worker_ so it outlives the thread that notifies it.
+    EpollPoller poller_;
+    LoopWaker waker_;
+    Timers timers_;
+    std::uint32_t last_generation_ = 0;
+    // Work for the next reapAndFlush(). Ids, not pointers: a connection can
+    // be closed by another path before its turn comes.
+    std::vector<ConnectionId> dirty_;
+    std::vector<ConnectionId> closing_;
+    // fds registered for EPOLLOUT. closeConnection() removes a closed one, so
+    // every entry is a key of connections_.
+    std::unordered_set<int> write_armed_;
+    std::optional<Timers::Id> stall_timer_; // set while write_armed_ is not empty
+
+    // Only the ForTesting() setters change these.
+    std::size_t max_outbound_bytes_ = OutboundBuffer::kMaxOutboundBytes;
+    std::chrono::milliseconds stall_timeout_ = OutboundBuffer::kStallTimeout;
+    std::optional<int> socket_send_buffer_; // unset: the kernel's default
+    std::atomic<std::uint64_t> outbound_arm_count_{0};
 
     // Protocol dispatch and handlers
     protocol::MessageDispatcher dispatcher_;
@@ -224,7 +323,6 @@ class Server {
     auth::RevocationCache revocation_cache_;
     std::unique_ptr<http::InternalApiClient> internal_api_client_;
     std::string revocation_poll_as_of_; // empty = "since the beginning" for the first poll
-    std::chrono::steady_clock::time_point last_revocation_poll_;
     // design doc §9: "polls on a short interval (e.g. 30s)". Only
     // setRevocationPollIntervalForTesting() changes it.
     std::chrono::milliseconds revocation_poll_interval_{std::chrono::seconds{30}};

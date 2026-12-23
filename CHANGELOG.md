@@ -33,6 +33,9 @@
 - Updated Next.js to 16.3.8 and refreshed `web/package-lock.json` with in-range updates (sharp 0.35.5, postcss 8.5.23 and other transitive packages), clearing the open Dependabot advisories except esbuild's, which comes in through drizzle-kit and has no non-breaking fix
 
 **Reliability**
+- The C++ server no longer loses or corrupts messages when a client's socket is full. A write that did not fit used to be dropped, sometimes after its length prefix, which misaligned everything sent to that client afterwards. Messages are now queued per connection and sent as the socket allows. A client that leaves more than 4 MiB unread, or takes nothing for 30 seconds while data is waiting, is disconnected like any other lost connection, with one server log line (#112)
+- The C++ server reacts to network activity immediately (`epoll`) instead of polling every connection every 100 ms: no more added delay of up to 100 ms per message, no work for idle connections, and a wave of reconnecting clients is accepted at once instead of ten per second. When it runs out of file descriptors, it retries `accept()` about ten times a second instead of spinning (#112)
+- The C++ server never sends a frame over the protocol's 1 MiB limit, which made the gateway drop the client. The request gets an `INTERNAL_ERROR` instead and the connection stays open (#112)
 - Gateway WebSocket heartbeat: a ping every 30 s, and connections that miss a pong are terminated along with their TCP side, so half-open connections no longer keep server sessions and presence counts alive (#111)
 - `docker-compose.yml`: every service restarts `unless-stopped` (#111)
 - `IDENTIFY` now hydrates blocks/friends/profile from one combined internal-API call (`fetchSessionContext`, new `GET /internal/users/:id/session-context` route) instead of three sequential ones — halves the worst-case stall other connections could see behind a slow web service during IDENTIFY (three 5s-timeout calls -> one)
