@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 Server::Server(uint16_t port) : port_(port), running_(false), listener_(port) {
@@ -108,6 +109,14 @@ std::uint64_t Server::outboundArmCountForTesting() const {
     return outbound_arm_count_;
 }
 
+std::uint64_t Server::readPauseCountForTesting() const {
+    return read_pause_count_;
+}
+
+std::uint64_t Server::loopIterationCountForTesting() const {
+    return loop_iteration_count_;
+}
+
 void Server::start() {
     if (running_) {
         throw std::runtime_error("Server is already running");
@@ -121,6 +130,7 @@ void Server::start() {
     EpollPoller::Events events;
     while (running_) {
         poller_.wait(events, timers_.timeoutUntilNextDeadline(Timers::Clock::now()));
+        ++loop_iteration_count_;
         for (const EpollPoller::Event& event : events) {
             handleEvent(event);
         }
@@ -163,12 +173,21 @@ void Server::runStartup() {
     }
 }
 
-void Server::processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames) {
-    for (const auto& frame : frames) {
-        if (conn.loopState().closing) {
-            return;
+void Server::processFrames(Connection& conn) {
+    Connection::LoopState& state = conn.loopState();
+    bool over_watermark = false;
+    while (!state.closing) {
+        over_watermark = conn.outbound().queuedBytes() >= OutboundBuffer::kPauseReadsAt;
+        if (over_watermark || state.unprocessed_frames.empty()) {
+            break;
         }
+        const std::vector<uint8_t> frame = std::move(state.unprocessed_frames.front());
+        state.unprocessed_frames.pop_front();
         processFrame(conn, frame);
+    }
+
+    if (!state.closing && !setReadPaused(conn, over_watermark)) {
+        markClosing(conn, CloseReason::WriteFailed, strerror(errno));
     }
 }
 

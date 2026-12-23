@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <string>
 #include <vector>
@@ -39,11 +40,16 @@ class Connection {
                         std::size_t max_outbound_bytes = OutboundBuffer::kMaxOutboundBytes);
 
     // The event loop's bookkeeping for this connection
-    // (docs/architecture/event-loop-design.md §3.2, §3.4). Written by Server
+    // (docs/architecture/event-loop-design.md §3.2 to §3.4). Written by Server
     // only, never by Connection.
     struct LoopState {
         bool dirty = false;       // queued for this iteration's flush
         bool write_armed = false; // registered for EPOLLOUT
+        bool read_paused = false; // not registered for EPOLLIN and EPOLLRDHUP
+        // Frames read but not processed yet, oldest first. Empty between
+        // iterations unless read_paused: a pause can come in the middle of
+        // what one read brought in.
+        std::deque<std::vector<uint8_t>> unprocessed_frames;
         // Set once the connection is condemned but not yet closed. From then
         // on nothing is queued for it and no frame of it is processed.
         std::optional<CloseReason> closing;

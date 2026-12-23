@@ -30,12 +30,18 @@ EncodedFrame encodeFrame(const protocol::Message& message);
 class OutboundBuffer {
   public:
     // §3.4: four maximum-size frames. The only definition of this limit and
-    // of the next one; those of §3.3 join them here when they are built.
+    // of the next three.
     static constexpr std::size_t kMaxOutboundBytes = 4 * 1024 * 1024;
 
     // §3.4: how long a backlog may sit without a single byte written before
     // the connection is given up.
     static constexpr std::chrono::milliseconds kStallTimeout = std::chrono::seconds(30);
+
+    // §3.3: at kPauseReadsAt queued bytes the server stops reading from the
+    // connection, until kResumeReadsAt or less are left. The distance between
+    // the two keeps a slow reader from pausing and resuming on every reply.
+    static constexpr std::size_t kPauseReadsAt = 1024 * 1024;
+    static constexpr std::size_t kResumeReadsAt = 256 * 1024;
 
     // §3.1: at most this many frames go into one sendmsg() call.
     static constexpr std::size_t kMaxIovecs = 64;
