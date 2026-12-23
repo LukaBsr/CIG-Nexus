@@ -84,7 +84,9 @@ Server::closeConnection(ConnectionMap::iterator it, CloseReason reason, std::str
         break;
     }
 
-    // PR 5 (event-loop-design.md §5.4) adds the final flush and EPOLL_CTL_DEL here.
+    // Before the close in ~Connection, not left to it: close() drops an fd
+    // from epoll only when nothing else refers to the same open socket.
+    poller_.remove(fd);
     removeSessionTrackingPresence(fd);
     return connections_.erase(it);
 }

@@ -30,7 +30,7 @@ enum class AcceptErrorClass {
 AcceptErrorClass classifyAcceptErrno(int err);
 
 // Lets one log line through per interval and counts the ones it held back,
-// so a sustained fd shortage logs once a second instead of once a tick.
+// so a sustained fd shortage logs once a second instead of on every retry.
 class AcceptErrorLogThrottle {
   public:
     using Clock = std::chrono::steady_clock;
@@ -63,6 +63,8 @@ class TcpListener {
     // AcceptResult::Status); throws std::runtime_error only for a Fatal one.
     AcceptResult accept();
     uint16_t bound_port() const;
+    // The listening socket, -1 before start(): what the event loop waits on.
+    int fd() const;
 
   private:
     void logResourceExhausted(int err);

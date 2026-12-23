@@ -2,7 +2,10 @@
 #define CIG_NEXUS_SERVER_HPP
 
 #include "Connection.hpp"
+#include "EpollPoller.hpp"
+#include "LoopWaker.hpp"
 #include "TcpListener.hpp"
+#include "Timers.hpp"
 
 #include "protocol/MessageDispatcher.hpp"
 #include "protocol/handlers/BlockHandler.hpp"
@@ -65,12 +68,14 @@ class Server {
     // Test-only hook: overrides the 30s default interval between
     // revocation-cache polls (design doc §9), so a test can watch the
     // sweep in disconnectRevokedSessions() close a live connection without
-    // waiting 30s. Must be called before start(): runPeriodicWork() reads
-    // the interval on the server thread, and this setter is not
-    // synchronized with it.
+    // waiting 30s. Must be called before start(): runStartup() reads the
+    // interval on the server thread to schedule the poll timer, and this
+    // setter is not synchronized with it. Must be positive.
     void setRevocationPollIntervalForTesting(std::chrono::milliseconds interval);
 
+    // Runs the event loop on the calling thread until stop().
     void start();
+    // Safe from another thread and from a signal handler.
     void stop();
     uint16_t bound_port() const;
 
@@ -80,16 +85,35 @@ class Server {
     // handlers have been wired to their dependencies.
     void registerRoutes();
 
-    // start()'s phases, in the order one run calls them. start() keeps the
-    // accept step and the per-connection read loop itself. closeConnection()
-    // (below) is the only function that erases from connections_; it takes
-    // the iterator to erase and returns the next one, so a loop that closes
-    // connections while iterating stays valid. None of the functions below
-    // inserts into or erases from connections_.
+    // start()'s phases, in the order one run calls them. addConnection() is
+    // the only function that inserts into connections_, and closeConnection()
+    // (below) the only one that erases from it; it takes the iterator to
+    // erase and returns the next one, so a loop that closes connections while
+    // iterating stays valid. Handlers and delivery (processFrames() and
+    // everything it calls) do neither.
     //
-    // Listener start, catalog and sequence hydration, worker start, and the
-    // immediate first revocation poll.
+    // Listener start, catalog and sequence hydration, worker start, the
+    // immediate first revocation poll and its timer, then epoll registration
+    // of the listener and waker_.
     void runStartup();
+
+    // docs/architecture/event-loop-design.md §2.3 to §2.4 and §5.6 (defined
+    // in ServerEventLoop.cpp). handleEvent() routes one epoll event;
+    // runPostIoPhase() runs once per iteration, after all of them: hydration
+    // results, then due timers.
+    void handleEvent(const EpollPoller::Event& event);
+    void runPostIoPhase();
+    // Accepts until the backlog is empty or kMaxAcceptsPerWakeup is reached.
+    void acceptBurst();
+    void addConnection(int fd);
+    // §2.3.1: after ResourceExhausted the pending connection stays in the
+    // backlog, so the listener stays readable and the loop would spin on it.
+    // Stops watching it and starts again from a one-shot timer.
+    void backOffListener();
+    // Reads, extracts and processes frames, or closes the connection. Drops
+    // an event whose generation is not the current connection's (fd reuse).
+    void handleConnectionEvent(ConnectionId id, std::uint32_t mask);
+
     // Parses and dispatches one connection's decoded frames, in order,
     // delivering each frame's responses before the next frame is parsed.
     void processFrames(int fd, const std::vector<std::vector<uint8_t>>& frames);
@@ -101,9 +125,6 @@ class Server {
     // ready and applies the presence increment at once (defined in
     // ServerSessionLifecycle.cpp).
     void completeIdentify(int fd);
-    // Once per tick, after every connection was read: drains hydration
-    // results, then runs the interval-gated revocation poll.
-    void runPeriodicWork();
     // Stops the persistence and hydration workers after the loop exits.
     void runShutdown();
 
@@ -158,14 +179,15 @@ class Server {
     // Why a connection is being closed. Selects the log line
     // closeConnection() writes, so every call site keeps its own text.
     enum class CloseReason {
-        ReadClosed,      // readFromSocket() failed: EOF or socket error
+        ReadClosed,      // EOF or socket error, from readFromSocket() or epoll
         FrameError,      // FrameDecoder rejected a length prefix (#118)
         Revoked,         // revocation sweep matched the session
         HydrationFailed, // post-IDENTIFY load exhausted its retries
     };
     // docs/architecture/event-loop-design.md §5.4: the one disconnect path,
     // and the only function that erases from connections_. Logs the reason,
-    // runs removeSessionTrackingPresence(), then erases `it` and returns the
+    // removes the fd from epoll, runs removeSessionTrackingPresence(), then
+    // erases `it` (~Connection closes the fd) and returns the
     // next iterator (std::unordered_map::erase semantics), so callers that
     // iterate connections_ continue from the return value instead of using
     // `it` again. `it` stays valid across removeSessionTrackingPresence()
@@ -182,15 +204,23 @@ class Server {
     // IDENTIFY deferred. A failed result (retry budget exhausted) sends
     // SESSION_CONTEXT_UNAVAILABLE and force-closes the connection, per
     // shared/protocol/README.md's Asynchronous IDENTIFY Hydration section
-    // — called once per main-loop tick, unconditionally (unlike the
-    // interval-gated revocation poll, draining an empty queue costs
-    // nothing).
+    // — called once per event-loop iteration, unconditionally (draining an
+    // empty queue costs nothing); the worker wakes the loop through waker_
+    // when it has a result.
     void processHydrationResults();
 
     // Server runtime state
     uint16_t port_;
     std::atomic<bool> running_;
     TcpListener listener_;
+
+    // The event loop (docs/architecture/event-loop-design.md §2, §4), used
+    // by the loop thread only, except waker_.notify(). waker_ is declared
+    // before hydration_worker_ so it outlives the thread that notifies it.
+    EpollPoller poller_;
+    LoopWaker waker_;
+    Timers timers_;
+    std::uint32_t last_generation_ = 0;
 
     // Protocol dispatch and handlers
     protocol::MessageDispatcher dispatcher_;
@@ -224,7 +254,6 @@ class Server {
     auth::RevocationCache revocation_cache_;
     std::unique_ptr<http::InternalApiClient> internal_api_client_;
     std::string revocation_poll_as_of_; // empty = "since the beginning" for the first poll
-    std::chrono::steady_clock::time_point last_revocation_poll_;
     // design doc §9: "polls on a short interval (e.g. 30s)". Only
     // setRevocationPollIntervalForTesting() changes it.
     std::chrono::milliseconds revocation_poll_interval_{std::chrono::seconds{30}};
