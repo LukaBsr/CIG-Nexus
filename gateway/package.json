@@ -13,7 +13,7 @@
 		"test": "tsc -p tsconfig.test.json && node --test --test-timeout=10000 \"dist-test/test/*.test.js\""
 	},
 	"dependencies": {
-		"ws": "^8.23.3"
+		"ws": "^8.23.4"
 	},
 	"devDependencies": {
 		"@types/node": "^24.19.5",
