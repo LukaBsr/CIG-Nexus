@@ -31,6 +31,10 @@ updates:
     ignore:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # TypeScript majors change the compiler itself (7 is the native
+      # rewrite): planned through an issue (#107), not merged from a bump PR.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       web-minor-patch:
         applies-to: version-updates
@@ -54,6 +58,10 @@ updates:
     # gateway: 24), so its majors are bumped by hand with the runtime.
     ignore:
       - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # TypeScript majors change the compiler itself (7 is the native
+      # rewrite): planned through an issue (#107), not merged from a bump PR.
+      - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
     groups:
       gateway-minor-patch:
