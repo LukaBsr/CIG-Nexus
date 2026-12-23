@@ -74,7 +74,8 @@ HTTP client):
 
 - Debian/Ubuntu: `sudo apt install libssl-dev libcurl4-openssl-dev`
 - Fedora: `sudo dnf install openssl-devel libcurl-devel`
-- macOS: `brew install openssl curl`
+- macOS and Windows: not supported natively (the server uses `epoll` and
+  `eventfd`, and CMake stops with an error); use Docker
 
 ```bash
 mkdir -p build
