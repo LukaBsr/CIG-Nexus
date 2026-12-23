@@ -32,6 +32,14 @@ Framing rules:
 - multiple frames may arrive in a single socket read
 - partial frames must remain buffered until complete
 
+The `1 MiB` limit applies in both directions. The server never emits a frame
+larger than `1 MiB`: if a response it built would exceed the limit, it sends
+an `ERROR` with code `INTERNAL_ERROR` instead of the oversized frame, tagged
+with `request_type` like any other request error (see [ERROR](#error)). The
+connection stays open. Sending the oversized frame would drop the client,
+because the gateway closes a connection on which the server sends an invalid
+frame size.
+
 ## Connection Lifecycle
 
 1. Client opens a TCP connection.
@@ -1164,7 +1172,7 @@ Current error codes used by the implementation:
 | `PROTOCOL_VIOLATION` | message type or sequencing is invalid |
 | `MALFORMED_MESSAGE` | required fields are missing or invalid |
 | `NOT_IDENTIFIED` | client attempted chat before successful `IDENTIFY` |
-| `INTERNAL_ERROR` | missing internal context for request processing |
+| `INTERNAL_ERROR` | missing internal context for request processing, or the response would exceed the `1 MiB` frame limit (see [Transport and Framing](#transport-and-framing)) |
 | `AUTH_REQUIRED` | `IDENTIFY` sent without a `session_token` |
 | `INVALID_SESSION` | `session_token` is malformed, has an invalid signature, or was issued for a different audience or by a different issuer (missing `iss` included) |
 | `SESSION_EXPIRED` | `session_token` has passed its expiry |
@@ -1246,9 +1254,20 @@ Every other message type (`LIST_*`, `JOIN_GUILD`, `LEAVE_*`, `SET_MEMBER_ROLE`, 
 - `SESSION_CONTEXT_UNAVAILABLE` is sent, unprompted, immediately before the
   server closes a connection whose [asynchronous IDENTIFY
   hydration](#asynchronous-identify-hydration) never succeeded within its
-  retry budget — the one case in this protocol where the server
-  proactively ends a connection outside of a client request or a session
-  being revoked.
+  retry budget. It is the only case where the server sends an `ERROR` before
+  ending a connection on its own. The server also closes a connection,
+  without an `ERROR`, when the session is revoked, when the client sends an
+  invalid frame size (zero or over `1 MiB`), and when the client is a slow
+  consumer (next bullet).
+- **Slow consumers**: the server may close a connection whose unsent outbound
+  data exceeds an implementation limit, or that makes no write progress for a
+  period while data is waiting. No `ERROR` is sent first, because there is no
+  room to send it. Clients must treat this like any other disconnect:
+  reconnect and re-`IDENTIFY`. The user's `offline` `PRESENCE_UPDATE` goes out
+  under the same rules as for any disconnect (see
+  [PRESENCE_UPDATE](#presence_update)). The current limits are 4 MiB queued
+  and 30 seconds without progress; they are implementation details, not
+  protocol guarantees, and may change without a protocol change.
 - The server is authoritative.
 - The gateway is transport-only and does not validate protocol payloads.
 - Valid `CHAT_MESSAGE` responses are broadcast to all identified clients. `BROADCAST` never reaches a connection that hasn't completed `IDENTIFY` — an unauthenticated socket sees no lobby chat and no presence.
