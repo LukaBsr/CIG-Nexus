@@ -228,6 +228,16 @@ inline std::string fetchHistory(int before_seq) {
            "}";
 }
 
+// 500 characters that serialize to 3000 bytes (\u0001 each): the largest
+// CHAT_MESSAGE a client can cause, since the rate limit is 20 per 10 s.
+inline std::string bulkyChat() {
+    std::string content;
+    for (int i = 0; i < 500; ++i) {
+        content += "\\u0001";
+    }
+    return R"({"type":"CHAT_MESSAGE","content":")" + content + R"("})";
+}
+
 template <typename Predicate>
 bool waitFor(Predicate predicate, std::chrono::milliseconds limit = std::chrono::seconds(2)) {
     const auto deadline = std::chrono::steady_clock::now() + limit;

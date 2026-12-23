@@ -92,6 +92,11 @@ class Server {
     // a flush hit EAGAIN on a connection without a backlog. Lets a test
     // assert that it happened. Safe from any thread, at any time.
     std::uint64_t outboundArmCountForTesting() const;
+    // How many times reading from a connection was paused (§3.3), and how
+    // many times the event loop went around. The second tells a loop that
+    // sleeps from one that spins. Same thread safety as above.
+    std::uint64_t readPauseCountForTesting() const;
+    std::uint64_t loopIterationCountForTesting() const;
 
     // Runs the event loop on the calling thread until stop().
     void start();
@@ -137,13 +142,22 @@ class Server {
     void handleConnectionEvent(ConnectionId id, std::uint32_t mask);
 
     // The write side of the loop (§3.2, §5.4; ServerEventLoop.cpp).
-    // Closes every connection marked closing and flushes every dirty one,
-    // until neither is left: a close queues offline PRESENCE_UPDATEs for
-    // others, and a flush can find a dead socket.
+    // Closes every connection marked closing, flushes every dirty one and
+    // resumes every resumable one, until none is left: a close queues offline
+    // PRESENCE_UPDATEs for others, a flush can find a dead socket or make a
+    // paused connection resumable, and a resume queues replies.
     void reapAndFlush();
     // Writes what the socket takes now, then arms EPOLLOUT if some is left,
-    // disarms it if none is, or marks the connection closing on an error.
+    // disarms it if none is, or marks the connection closing on an error. A
+    // paused connection that is down to kResumeReadsAt becomes resumable; it
+    // is not resumed here, because delivery calls this too, and resuming
+    // dispatches requests.
     void flushConnection(Connection& conn);
+    // The only epoll_ctl(MOD) for a connection: its interest set is computed
+    // from both flags together, so changing one cannot undo the other. Both
+    // setters return false on failure, with errno set and nothing changed.
+    [[nodiscard]] bool updateInterest(Connection& conn, bool read_paused, bool write_armed);
+    [[nodiscard]] bool setReadPaused(Connection& conn, bool paused);
     [[nodiscard]] bool setWriteArmed(Connection& conn, bool armed);
     // The bookkeeping half of setWriteArmed(), without the epoll call: keeps
     // write_armed_, and the stall timer that runs only while it has entries.
@@ -156,10 +170,15 @@ class Server {
     // iteration, runs closeConnection(). The first reason given wins.
     void markClosing(Connection& conn, CloseReason reason, std::string detail = {});
 
-    // Parses and dispatches one connection's decoded frames, in order,
-    // delivering each frame's responses before the next frame is parsed.
-    // Stops early if the connection gets marked closing partway through.
-    void processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames);
+    // §3.3: processes the connection's unprocessed frames in order, and
+    // checks before each one and after the last whether kPauseReadsAt is
+    // reached. If so, pauses reading and keeps the rest; if not, reading is
+    // on when it returns. Also how a paused connection resumes: epoll does
+    // not report frames that were already read. Stops early if the
+    // connection gets marked closing partway through.
+    void processFrames(Connection& conn);
+    // Parses and dispatches one frame and delivers its responses.
+    void processFrame(Connection& conn, const std::vector<uint8_t>& frame);
     // Delivers each response by its scope, in order (defined in
     // ServerDelivery.cpp). A response over the 1 MiB frame limit goes to
     // nobody; the requester gets an INTERNAL_ERROR tagged with request_type
@@ -280,6 +299,7 @@ class Server {
     // be closed by another path before its turn comes.
     std::vector<ConnectionId> dirty_;
     std::vector<ConnectionId> closing_;
+    std::vector<ConnectionId> resumable_; // may hold an id twice
     // fds registered for EPOLLOUT. closeConnection() removes a closed one, so
     // every entry is a key of connections_.
     std::unordered_set<int> write_armed_;
@@ -290,6 +310,8 @@ class Server {
     std::chrono::milliseconds stall_timeout_ = OutboundBuffer::kStallTimeout;
     std::optional<int> socket_send_buffer_; // unset: the kernel's default
     std::atomic<std::uint64_t> outbound_arm_count_{0};
+    std::atomic<std::uint64_t> read_pause_count_{0};
+    std::atomic<std::uint64_t> loop_iteration_count_{0};
 
     // Protocol dispatch and handlers
     protocol::MessageDispatcher dispatcher_;

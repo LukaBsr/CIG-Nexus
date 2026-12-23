@@ -53,7 +53,7 @@ Guild-wide notifications, `CHANNEL_MESSAGE`, friend events, and `DM_MESSAGE` use
 - **Framing**: 4-byte big-endian size prefix (max 1 MiB)
 - **Payload format**: JSON
 - **Connection model**: one socket per client; `SO_KEEPALIVE` is enabled, but there is no application-level heartbeat
-- **I/O approach**: single-threaded, level-triggered `epoll` loop with a per-connection outbound buffer (design: [docs/architecture/event-loop-design.md](../docs/architecture/event-loop-design.md)). A client that leaves 4 MiB unread, or takes nothing for 30 s, is disconnected; most internal API calls are synchronous (5 s timeout each) on this loop, so a slow web service delays every connection's traffic. Two exceptions run on their own worker thread instead: message persistence, and `IDENTIFY`'s post-`IDENTIFY` blocks/friends/profile load (`fetchSessionContext`, combined into one call and moved off this loop — see [shared/protocol/README.md](../shared/protocol/README.md)'s Asynchronous IDENTIFY Hydration section), applied back to the session once complete.
+- **I/O approach**: single-threaded, level-triggered `epoll` loop with a per-connection outbound buffer (design: [docs/architecture/event-loop-design.md](../docs/architecture/event-loop-design.md)). A client that leaves 1 MiB unread is no longer read from until it is down to 256 KiB; one that leaves 4 MiB unread, or takes nothing for 30 s, is disconnected. Most internal API calls are synchronous (5 s timeout each) on this loop, so a slow web service delays every connection's traffic. Two exceptions run on their own worker thread instead: message persistence, and `IDENTIFY`'s post-`IDENTIFY` blocks/friends/profile load (`fetchSessionContext`, combined into one call and moved off this loop; see [shared/protocol/README.md](../shared/protocol/README.md)'s Asynchronous IDENTIFY Hydration section), applied back to the session once complete.
 - **Routing model**: `Message.scope` drives response behavior:
 	- `Scope::DIRECT`: response sent only to sender
 	- `Scope::BROADCAST`: response sent to all identified connections (never to a connection that hasn't completed `IDENTIFY`)
@@ -132,7 +132,7 @@ Not implemented yet:
 
 - TLS or encryption (the gateway and server speak plain TCP)
 - Application-level heartbeat for half-open connections
-- Internal API calls off the event loop (#113), pausing reads from a client that does not drain its replies (#112), and horizontal scaling (the guild cache assumes a single server instance)
+- Internal API calls off the event loop (#113), and horizontal scaling (the guild cache assumes a single server instance)
 - Retry on startup hydration if the internal API is unreachable
 - Functional voice channels (metadata only)
 - A general, configurable permission system beyond the three fixed guild ranks

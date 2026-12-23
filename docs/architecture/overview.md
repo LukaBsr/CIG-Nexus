@@ -98,7 +98,9 @@ timer is due (the 30 s revocation poll, for example), or a worker thread
 wakes it through an `eventfd`. Handlers never write to a socket. Their
 messages are appended to each recipient's outbound buffer and flushed at the
 end of the iteration, so a client that reads slowly delays nobody else; one
-with 4 MiB unread, or that takes nothing for 30 s, is disconnected. Most
+with 4 MiB unread, or that takes nothing for 30 s, is disconnected. Above
+1 MiB unread, the server stops reading that client's requests until 256 KiB
+is left, so a client cannot reach the 4 MiB with its own requests. Most
 internal API calls still run on this thread, so a slow one delays every
 connection
 ([#113](https://github.com/LukaBsr/CIG-Nexus/issues/113)). Design:

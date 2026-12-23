@@ -25,7 +25,20 @@ constexpr std::chrono::milliseconds kAcceptBackoff{100};
 // §3.4, §4: how often write-armed connections are checked for a stall.
 constexpr std::chrono::seconds kStallCheckInterval{1};
 
-constexpr std::uint32_t kConnectionEvents = EPOLLIN | EPOLLRDHUP;
+// §2.3, §3.2, §3.3: what a connection is registered for. While paused, not
+// for EPOLLRDHUP either: like EPOLLIN it stays set until the socket is read,
+// so a peer that shut down its side would end every wait at once. EPOLLHUP
+// and EPOLLERR are always reported, so a dead peer is still noticed.
+constexpr std::uint32_t connectionEvents(bool read_paused, bool write_armed) {
+    std::uint32_t mask = 0;
+    if (!read_paused) {
+        mask |= EPOLLIN | EPOLLRDHUP;
+    }
+    if (write_armed) {
+        mask |= EPOLLOUT;
+    }
+    return mask;
+}
 
 } // namespace
 
@@ -48,9 +61,10 @@ void Server::runPostIoPhase() {
 }
 
 void Server::reapAndFlush() {
-    // Terminates: a pass either closes at least one connection or leaves
-    // dirty_ empty, and only live connections are marked.
-    while (!closing_.empty() || !dirty_.empty()) {
+    // Terminates: nothing is read from a socket here, so there are only so
+    // many connections to close and frames to process, and nothing else puts
+    // a connection back into these lists.
+    while (!closing_.empty() || !dirty_.empty() || !resumable_.empty()) {
         for (const ConnectionId id : std::exchange(closing_, {})) {
             const auto it = findConnection(id);
             if (it != connections_.end()) {
@@ -70,6 +84,13 @@ void Server::reapAndFlush() {
                 flushConnection(conn);
             }
         }
+
+        for (const ConnectionId id : std::exchange(resumable_, {})) {
+            const auto it = findConnection(id);
+            if (it != connections_.end() && it->second->loopState().read_paused) {
+                processFrames(*it->second);
+            }
+        }
     }
 }
 
@@ -78,16 +99,39 @@ void Server::flushConnection(Connection& conn) {
     if (result == OutboundBuffer::FlushResult::Error ||
         !setWriteArmed(conn, result == OutboundBuffer::FlushResult::Pending)) {
         markClosing(conn, CloseReason::WriteFailed, strerror(errno));
+        return;
+    }
+    if (conn.loopState().read_paused &&
+        conn.outbound().queuedBytes() <= OutboundBuffer::kResumeReadsAt) {
+        resumable_.push_back(conn.id());
     }
 }
 
-bool Server::setWriteArmed(Connection& conn, bool armed) {
+bool Server::updateInterest(Connection& conn, bool read_paused, bool write_armed) {
+    return poller_.modify(conn.fd(), connectionEvents(read_paused, write_armed), conn.id());
+}
+
+bool Server::setReadPaused(Connection& conn, bool paused) {
     Connection::LoopState& state = conn.loopState();
+    if (state.read_paused == paused) {
+        return true;
+    }
+    if (!updateInterest(conn, paused, state.write_armed)) {
+        return false;
+    }
+    state.read_paused = paused;
+    if (paused) {
+        ++read_pause_count_;
+    }
+    return true;
+}
+
+bool Server::setWriteArmed(Connection& conn, bool armed) {
+    const Connection::LoopState& state = conn.loopState();
     if (state.write_armed == armed) {
         return true;
     }
-    const std::uint32_t mask = armed ? kConnectionEvents | EPOLLOUT : kConnectionEvents;
-    if (!poller_.modify(conn.fd(), mask, conn.id())) {
+    if (!updateInterest(conn, state.read_paused, armed)) {
         return false;
     }
     trackWriteArmed(conn, armed);
@@ -183,7 +227,7 @@ void Server::addConnection(int fd) {
     }
     auto connection = std::make_unique<Connection>(fd, last_generation_, max_outbound_bytes_);
 
-    if (!poller_.add(fd, kConnectionEvents, connection->id())) {
+    if (!poller_.add(fd, connectionEvents(false, false), connection->id())) {
         // Out of kernel memory or epoll watches: refuse this client (its
         // Connection closes the fd here) and keep serving the others.
         std::cerr << "Failed to register client (fd=" << fd << "): " << strerror(errno)
@@ -241,13 +285,16 @@ void Server::handleConnectionEvent(ConnectionId id, std::uint32_t mask) {
     // That is one client's protocol violation: drop that connection through
     // the same path as a read failure instead of letting the exception end
     // start() for everyone (#117).
-    std::vector<std::vector<uint8_t>> frames;
     try {
-        frames = conn.pollFrames();
+        // Nothing older is waiting: a connection with frames left to process
+        // is paused, so it is not read from.
+        for (std::vector<uint8_t>& frame : conn.pollFrames()) {
+            conn.loopState().unprocessed_frames.push_back(std::move(frame));
+        }
     } catch (const std::exception& e) {
         static_cast<void>(closeConnection(it, CloseReason::FrameError, e.what()));
         return;
     }
 
-    processFrames(conn, frames);
+    processFrames(conn);
 }

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 Server::Server(uint16_t port) : port_(port), running_(false), listener_(port) {
@@ -108,6 +109,14 @@ std::uint64_t Server::outboundArmCountForTesting() const {
     return outbound_arm_count_;
 }
 
+std::uint64_t Server::readPauseCountForTesting() const {
+    return read_pause_count_;
+}
+
+std::uint64_t Server::loopIterationCountForTesting() const {
+    return loop_iteration_count_;
+}
+
 void Server::start() {
     if (running_) {
         throw std::runtime_error("Server is already running");
@@ -121,6 +130,7 @@ void Server::start() {
     EpollPoller::Events events;
     while (running_) {
         poller_.wait(events, timers_.timeoutUntilNextDeadline(Timers::Clock::now()));
+        ++loop_iteration_count_;
         for (const EpollPoller::Event& event : events) {
             handleEvent(event);
         }
@@ -163,48 +173,60 @@ void Server::runStartup() {
     }
 }
 
-void Server::processFrames(Connection& conn, const std::vector<std::vector<uint8_t>>& frames) {
+void Server::processFrames(Connection& conn) {
+    Connection::LoopState& state = conn.loopState();
+    bool over_watermark = false;
+    while (!state.closing) {
+        over_watermark = conn.outbound().queuedBytes() >= OutboundBuffer::kPauseReadsAt;
+        if (over_watermark || state.unprocessed_frames.empty()) {
+            break;
+        }
+        const std::vector<uint8_t> frame = std::move(state.unprocessed_frames.front());
+        state.unprocessed_frames.pop_front();
+        processFrame(conn, frame);
+    }
+
+    if (!state.closing && !setReadPaused(conn, over_watermark)) {
+        markClosing(conn, CloseReason::WriteFailed, strerror(errno));
+    }
+}
+
+void Server::processFrame(Connection& conn, const std::vector<uint8_t>& frame) {
     const int fd = conn.fd();
-    for (const auto& frame : frames) {
-        if (conn.loopState().closing) {
-            return;
-        }
+    protocol::Message message;
 
-        protocol::Message message;
+    try {
+        message = protocol::parse_message(frame);
+    } catch (const std::exception& e) {
+        std::cerr << "Parse error (fd=" << fd << "): " << e.what() << std::endl;
+        return;
+    }
 
-        try {
-            message = protocol::parse_message(frame);
-        } catch (const std::exception& e) {
-            std::cerr << "Parse error (fd=" << fd << "): " << e.what() << std::endl;
-            continue;
-        }
+    std::vector<protocol::Message> responses;
+    try {
+        responses = dispatcher_.dispatch(message, fd);
+    } catch (const std::exception& e) {
+        std::cerr << "Dispatch error (fd=" << fd << "): " << e.what() << std::endl;
+        protocol::Message error = protocol::make_error_message(
+            "PROTOCOL_VIOLATION", "Unknown message type: " + message.type);
+        protocol::tag_error_with_request_type(error, message.type);
+        static_cast<void>(deliverResponses(fd, message.type, {error}));
+        return;
+    }
 
-        std::vector<protocol::Message> responses;
-        try {
-            responses = dispatcher_.dispatch(message, fd);
-        } catch (const std::exception& e) {
-            std::cerr << "Dispatch error (fd=" << fd << "): " << e.what() << std::endl;
-            protocol::Message error = protocol::make_error_message(
-                "PROTOCOL_VIOLATION", "Unknown message type: " + message.type);
-            protocol::tag_error_with_request_type(error, message.type);
-            static_cast<void>(deliverResponses(fd, message.type, {error}));
-            continue;
-        }
+    const bool identified = deliverResponses(fd, message.type, responses);
 
-        const bool identified = deliverResponses(fd, message.type, responses);
-
-        // IDENTIFY hardening (B2): presence is no longer
-        // incremented here — it's deferred until this connection's
-        // async post-IDENTIFY load actually succeeds
-        // (processHydrationResults(), in the post-I/O phase),
-        // since the PRESENCE_UPDATE broadcast needs a real
-        // blocked_user_ids to exclude correctly, not the empty
-        // default a freshly-created Session starts with. This is
-        // also why removeSessionTrackingPresence() no longer
-        // assumes "has a user_id" implies "incremented presence."
-        if (message.type == "IDENTIFY" && identified) {
-            completeIdentify(fd);
-        }
+    // IDENTIFY hardening (B2): presence is no longer
+    // incremented here: it's deferred until this connection's
+    // async post-IDENTIFY load actually succeeds
+    // (processHydrationResults(), in the post-I/O phase),
+    // since the PRESENCE_UPDATE broadcast needs a real
+    // blocked_user_ids to exclude correctly, not the empty
+    // default a freshly-created Session starts with. This is
+    // also why removeSessionTrackingPresence() no longer
+    // assumes "has a user_id" implies "incremented presence."
+    if (message.type == "IDENTIFY" && identified) {
+        completeIdentify(fd);
     }
 }
 
