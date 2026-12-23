@@ -1,10 +1,10 @@
 # Server Event Loop: Readiness-Based I/O and Buffered Writes
 
-**Status: proposed (2026-12-20); steps 1 to 5 of §8 done (2026-12-20, 2026-12-21, 2026-12-21, 2026-12-22, 2026-12-23), steps 6 and 7 not built.** Design note for
+**Status: proposed (2026-12-20); steps 1 to 6 of §8 done (2026-12-20, 2026-12-21, 2026-12-21, 2026-12-22, 2026-12-23, 2026-12-23), step 7 not built.** Design note for
 [#112](https://github.com/LukaBsr/CIG-Nexus/issues/112) (`status: needs-design`).
 Implements step 2 of the [architecture review's decision](review-2026-12.md#5-decision)
 (Trajectory 1) and fixes findings 2 and 3 of that review. Everything below
-is built except the read pause (§3.3, step 6).
+is built except the cleanup of step 7.
 
 This note replaces the polling loop in `Server::start()` with an `epoll`
 loop and gives every connection an outbound buffer flushed on writability.
@@ -80,9 +80,10 @@ the limit.
 `OutboundBuffer`. §1 describes the loop before this step. Not built, or
 built differently:
 
-- **no read pause (§3.3)**, which is step 6. Until then a client that sends
-  many `FETCH_HISTORY` requests without reading the replies is
-  disconnected at the 4 MiB cap instead of being slowed down;
+- **no read pause (§3.3)**, which is step 6 (done, see the next note).
+  Until then a client that sends many `FETCH_HISTORY` requests without
+  reading the replies is disconnected at the 4 MiB cap instead of being
+  slowed down;
 - **at the cap (§3.4)** `enqueueFrame()` first flushes, and only marks the
   connection closing if the frame still does not fit. With §3.2's coalesced
   flush alone, a client that reads normally was disconnected when one read
@@ -117,6 +118,40 @@ built differently:
   characters that JSON escapes to six bytes: 20 messages of 500 plain
   characters, all the rate limit allows, are only about 14 KB. New test
   cases were added to three existing test files; no existing case changed.
+
+**2026-12-23:** step 6 of §8 is done: the read pause of §3.3, with its two
+limits next to the others in `OutboundBuffer`. The cap and the stall timeout
+(§3.4) are unchanged. Built differently from §3.3, or not covered by it:
+
+- **frames already read.** §3.3 assumes the requests of a paused client stay
+  in the kernel, but one read takes up to 64 KiB, which can be hundreds of
+  requests. The watermark is therefore checked before each frame and after
+  the last one (`Server::processFrames()`), and the complete frames left over
+  wait, in order, in the connection's `LoopState::unprocessed_frames`;
+- **resuming** processes those frames first, with the same check, because
+  epoll does not report bytes that were already read. `EPOLLIN` comes back
+  only once none is left. `flushConnection()` detects that 256 KiB is reached
+  but only records it (`resumable_`): it also runs in the middle of a
+  delivery, where dispatching more requests is not safe. `reapAndFlush()`
+  does the resuming, in the same iteration;
+- **`EPOLLRDHUP`** is dropped together with `EPOLLIN`. It is level-triggered
+  too, so a paused client that shut down its sending side would wake the loop
+  continuously. Its end of stream is noticed after the resume. The interest
+  set is computed in one place from both flags (`connectionEvents()`), for
+  the pause and for `EPOLLOUT`;
+- **only a client's own requests trigger the pause.** A backlog of 1 MiB made
+  of broadcasts alone does not pause a client that sends nothing, since
+  there is nothing to hold back; its next request does;
+- **a client that reads normally** can be paused too, when one read brings in
+  requests for more than 1 MiB of replies, because replies are flushed at the
+  end of the iteration (§3.2). It is resumed in that same iteration if its
+  socket takes them;
+- **no test hook** for the two limits (§3.4 planned one for all four): the
+  tests use the real ones. `readPauseCountForTesting()` and
+  `loopIterationCountForTesting()` are new;
+- **test 4 of §7.2** is in `Server.readpause.test.cpp`, with tests for the
+  points above. The flush at the cap (step 5) is no longer reached by a
+  client's own replies, so a new test covers it with broadcasts.
 
 ---
 
@@ -340,7 +375,7 @@ worker threads still only touch their own queues.
 |---|---|---|---|
 | listener | `TcpListener::start()` (unchanged) | `EPOLLIN` | tag `Listener` |
 | wake fd | `eventfd(0, EFD_NONBLOCK \| EFD_CLOEXEC)` | `EPOLLIN` | tag `Wake` |
-| each connection | `accept4(..., SOCK_NONBLOCK \| SOCK_CLOEXEC)` | `EPOLLIN \| EPOLLRDHUP`, plus `EPOLLOUT` while armed (§3.2) | `ConnectionId` |
+| each connection | `accept4(..., SOCK_NONBLOCK \| SOCK_CLOEXEC)` | `EPOLLIN \| EPOLLRDHUP` unless paused (§3.3), plus `EPOLLOUT` while armed (§3.2) | `ConnectionId` |
 
 **`ConnectionId` = `{fd, generation}` packed into `data.u64`.** A 32-bit
 generation counter increments on every accept and is stored on the
@@ -518,6 +553,10 @@ without disconnecting a client that is merely slow:
   buffer; TCP flow control pushes back on the sender.
 - `queued_bytes_ <= kResumeReadsAt` (256 KiB) after a flush: re-add
   `EPOLLIN`.
+
+**2026-12-23:** built with two additions, explained in the step 6 note at the
+top: `EPOLLRDHUP` is removed and re-added with `EPOLLIN`, and requests that
+were already read when the pause starts are kept and processed on resume.
 
 `EPOLLHUP`/`EPOLLERR` are always reported, so a paused connection that
 dies is still detected. After this, the only way a backlog keeps growing
@@ -901,7 +940,7 @@ on its own. Behavior-preserving steps first.
 | 3 | `feat(server): OutboundBuffer with partial-write tracking` (class and unit tests only, not wired), **done 2026-12-21** | none | §7.1 |
 | 4 | `docs(protocol): document slow-consumer disconnect` (spec Behavior Note, §3.4; also the outbound 1 MiB rule), **done 2026-12-22** | none (spec only) | none |
 | 5 | `fix(server): readiness-based epoll loop with buffered outbound writes`, **done 2026-12-23** | yes: fixes findings 2 and 3 (5 was fixed by #118) | §7.2 tests 1, 2, 3, 5, 6, 7 |
-| 6 | `feat(server): pause reads above the outbound high watermark` (§3.3) | yes | §7.2 test 4 |
+| 6 | `feat(server): pause reads above the outbound high watermark` (§3.3), **done 2026-12-23** | yes | §7.2 test 4 |
 | 7 | `chore(server): cleanup` (refresh the stale tick-order comment at `Server.lifecycle.test.cpp:268-325` and `Server.hpp:129-131`) | none | none |
 
 Why PR 5 is not split further: the loop and the buffer only make sense
