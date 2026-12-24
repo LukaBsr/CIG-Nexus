@@ -141,8 +141,9 @@ std::size_t probeSinglePassCapacity() {
     return big->size() - buffer.queuedBytes();
 }
 
-// ServerDelivery.cpp's send_all() + sendMessage() framing, copied as it is
-// when OutboundBuffer was introduced: the reference encodeFrame() must match.
+// The framing ServerDelivery.cpp used before OutboundBuffer replaced it (one
+// send_all() for the prefix, one for the payload), copied from there: the
+// reference encodeFrame() must match.
 void legacySendMessage(int fd, const std::string& payload) {
     const auto send_all = [fd](const void* data, std::size_t size) {
         const char* bytes = static_cast<const char*>(data);

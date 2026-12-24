@@ -57,9 +57,9 @@ DrainResult drain_until_closed(int fd) {
 // interval, not only refused at its next IDENTIFY. The close must go
 // through closeConnection(), hence removeSessionTrackingPresence(): bob
 // seeing alice's offline PRESENCE_UPDATE proves that, and bob's HELLO
-// round trip afterwards proves the sweep closed alice alone. Prerequisite
-// for step 5 of docs/architecture/event-loop-design.md (#112), which
-// rewrites the loop this sweep runs in.
+// round trip afterwards proves the sweep closed alice alone. The sweep
+// runs from a repeating timer of the event loop, after the socket events of
+// an iteration (Server::runPostIoPhase()).
 // ----------------------------------------------------------------------------
 
 TEST_CASE("Server's revocation sweep closes a live revoked session and only that session") {
@@ -110,8 +110,8 @@ TEST_CASE("Server's revocation sweep closes a live revoked session and only that
     // "<user_id>-sid") while both are connected.
     api_ptr->setRevokedSessionIds({"u_alice-sid"});
 
-    // Bounded wait: 2 s receive timeout, against a 50 ms interval polled
-    // once per 100 ms tick. A timeout leaves closed == false.
+    // Bounded wait: 2 s receive timeout, against a 50 ms poll timer that
+    // ends the loop's wait when it is due. A timeout leaves closed == false.
     set_recv_timeout(fd_alice, 2, 0);
     const DrainResult alice = drain_until_closed(fd_alice);
     INFO("alice drain: errno=" << alice.last_errno << " after " << alice.elapsed.count() << " ms");

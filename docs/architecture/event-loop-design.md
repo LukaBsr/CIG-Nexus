@@ -1,10 +1,11 @@
 # Server Event Loop: Readiness-Based I/O and Buffered Writes
 
-**Status: proposed (2026-12-20); steps 1 to 6 of §8 done (2026-12-20, 2026-12-21, 2026-12-21, 2026-12-22, 2026-12-23, 2026-12-23), step 7 not built.** Design note for
-[#112](https://github.com/LukaBsr/CIG-Nexus/issues/112) (`status: needs-design`).
-Implements step 2 of the [architecture review's decision](review-2026-12.md#5-decision)
-(Trajectory 1) and fixes findings 2 and 3 of that review. Everything below
-is built except the cleanup of step 7.
+**Status: implemented (proposed 2026-12-20, all 7 steps of §8 done by 2026-12-23).**
+[#112](https://github.com/LukaBsr/CIG-Nexus/issues/112) is fully implemented.
+This is its design note, kept as a design record. It implements step 2 of the
+[architecture review's decision](review-2026-12.md#5-decision) (Trajectory 1)
+and fixes findings 2 and 3 of that review. Where the build differs from the
+text below, the dated notes say how.
 
 This note replaces the polling loop in `Server::start()` with an `epoll`
 loop and gives every connection an outbound buffer flushed on writability.
@@ -152,6 +153,12 @@ limits next to the others in `OutboundBuffer`. The cap and the stall timeout
 - **test 4 of §7.2** is in `Server.readpause.test.cpp`, with tests for the
   points above. The flush at the cap (step 5) is no longer reached by a
   client's own replies, so a new test covers it with broadcasts.
+
+**2026-12-23:** step 7 of §8 is done, comments and docs only. Test comments
+that still described the polling loop now describe the epoll loop. The one in
+`Server.hpp` was already rewritten by step 5. The reset test in
+`Server.lifecycle.test.cpp` no longer covers `MSG_NOSIGNAL`: the reset
+connection is closed before the broadcast. `OutboundBuffer.test.cpp` does.
 
 ---
 
@@ -941,7 +948,7 @@ on its own. Behavior-preserving steps first.
 | 4 | `docs(protocol): document slow-consumer disconnect` (spec Behavior Note, §3.4; also the outbound 1 MiB rule), **done 2026-12-22** | none (spec only) | none |
 | 5 | `fix(server): readiness-based epoll loop with buffered outbound writes`, **done 2026-12-23** | yes: fixes findings 2 and 3 (5 was fixed by #118) | §7.2 tests 1, 2, 3, 5, 6, 7 |
 | 6 | `feat(server): pause reads above the outbound high watermark` (§3.3), **done 2026-12-23** | yes | §7.2 test 4 |
-| 7 | `chore(server): cleanup` (refresh the stale tick-order comment at `Server.lifecycle.test.cpp:268-325` and `Server.hpp:129-131`) | none | none |
+| 7 | `chore(server): cleanup` (refresh the stale tick-order comment at `Server.lifecycle.test.cpp:268-325` and `Server.hpp:129-131`), **done 2026-12-23** | none | none |
 
 Why PR 5 is not split further: the loop and the buffer only make sense
 together. An epoll loop with unbuffered writes keeps finding 2 and adds
