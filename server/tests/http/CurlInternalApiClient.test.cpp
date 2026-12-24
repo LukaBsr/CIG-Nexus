@@ -4,6 +4,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <functional>
+#include <string>
+#include <vector>
+
 using test_helpers::TestHttpServer;
 
 TEST_CASE("CurlInternalApiClient::fetchCatalog parses a valid catalog and sends the shared secret",
@@ -546,4 +550,124 @@ TEST_CASE("CurlInternalApiClient::fetchUnreadCounts returns nullopt on a non-200
     http::CurlInternalApiClient client(server.baseUrl(), "test-secret");
 
     CHECK_FALSE(client.fetchUnreadCounts("u_1").has_value());
+}
+
+namespace {
+
+// Every method that puts a caller-supplied value in the URL path, with the
+// path expected for it. `id` is the value under test, "ok" the other one.
+struct PathCase {
+    std::string name;
+    std::function<void(http::CurlInternalApiClient&, const std::string& id)> call;
+    std::string before; // path up to the value under test
+    std::string after;  // path after it
+};
+
+std::vector<PathCase> pathCases() {
+    using Client = http::CurlInternalApiClient;
+    using Id = const std::string&;
+    return {
+        {"deleteGuild", [](Client& c, Id id) { c.deleteGuild(id); }, "/internal/guilds/", ""},
+        {"setGuildVisibility", [](Client& c, Id id) { c.setGuildVisibility(id, "open"); },
+         "/internal/guilds/", "/visibility"},
+        {"deleteMembership guild", [](Client& c, Id id) { c.deleteMembership(id, "ok"); },
+         "/internal/guild-memberships/", "/ok"},
+        {"deleteMembership user", [](Client& c, Id id) { c.deleteMembership("ok", id); },
+         "/internal/guild-memberships/ok/", ""},
+        {"setMemberRole guild", [](Client& c, Id id) { c.setMemberRole(id, "ok", 1); },
+         "/internal/guild-memberships/", "/ok"},
+        {"setMemberRole user", [](Client& c, Id id) { c.setMemberRole("ok", id, 1); },
+         "/internal/guild-memberships/ok/", ""},
+        {"deleteChannel", [](Client& c, Id id) { c.deleteChannel(id); }, "/internal/channels/", ""},
+        {"revokeInvite", [](Client& c, Id id) { c.revokeInvite("ok", id); },
+         "/internal/guild-invites/", "?guild_id=ok"},
+        {"redeemInvite", [](Client& c, Id id) { c.redeemInvite(id, "ok"); },
+         "/internal/guild-invites/", "/redeem"},
+        {"approveJoinRequest guild", [](Client& c, Id id) { c.approveJoinRequest(id, "ok"); },
+         "/internal/guild-join-requests/", "/ok/approve"},
+        {"approveJoinRequest user", [](Client& c, Id id) { c.approveJoinRequest("ok", id); },
+         "/internal/guild-join-requests/ok/", "/approve"},
+        {"rejectJoinRequest guild", [](Client& c, Id id) { c.rejectJoinRequest(id, "ok"); },
+         "/internal/guild-join-requests/", "/ok"},
+        {"rejectJoinRequest user", [](Client& c, Id id) { c.rejectJoinRequest("ok", id); },
+         "/internal/guild-join-requests/ok/", ""},
+        {"acceptFriendRequest requester", [](Client& c, Id id) { c.acceptFriendRequest(id, "ok"); },
+         "/internal/friend-requests/", "/ok/accept"},
+        {"acceptFriendRequest recipient", [](Client& c, Id id) { c.acceptFriendRequest("ok", id); },
+         "/internal/friend-requests/ok/", "/accept"},
+        {"deleteFriendRequest requester", [](Client& c, Id id) { c.deleteFriendRequest(id, "ok"); },
+         "/internal/friend-requests/", "/ok"},
+        {"deleteFriendRequest recipient", [](Client& c, Id id) { c.deleteFriendRequest("ok", id); },
+         "/internal/friend-requests/ok/", ""},
+        {"removeFriend a", [](Client& c, Id id) { c.removeFriend(id, "ok"); },
+         "/internal/friendships/", "/ok"},
+        {"removeFriend b", [](Client& c, Id id) { c.removeFriend("ok", id); },
+         "/internal/friendships/ok/", ""},
+        {"fetchFriendCode", [](Client& c, Id id) { c.fetchFriendCode(id); },
+         "/internal/friend-codes/", ""},
+        {"regenerateFriendCode", [](Client& c, Id id) { c.regenerateFriendCode(id); },
+         "/internal/friend-codes/", "/regenerate"},
+        {"unblockUser blocker", [](Client& c, Id id) { c.unblockUser(id, "ok"); },
+         "/internal/blocks/", "/ok"},
+        {"unblockUser blocked", [](Client& c, Id id) { c.unblockUser("ok", id); },
+         "/internal/blocks/ok/", ""},
+        {"fetchUserProfile", [](Client& c, Id id) { c.fetchUserProfile(id); }, "/internal/users/",
+         "/profile"},
+        {"fetchSessionContext", [](Client& c, Id id) { c.fetchSessionContext(id); },
+         "/internal/users/", "/session-context"},
+    };
+}
+
+} // namespace
+
+TEST_CASE("CurlInternalApiClient keeps a caller-supplied value inside its own path segment",
+          "[CurlInternalApiClient][PathEscaping]") {
+    TestHttpServer server(404, R"({"error": "not found"})");
+    http::CurlInternalApiClient client(server.baseUrl(), "test-secret");
+
+    const std::vector<std::pair<std::string, std::string>> values = {
+        {"u_0b7e-1", "u_0b7e-1"}, // a normal id is sent as is
+        {"../../guilds/g_1", "..%2F..%2Fguilds%2Fg_1"},
+        {"%2e%2e/x", "%252e%252e%2Fx"},
+        {"a?b=c#d", "a%3Fb%3Dc%23d"},
+        {"a b\r\nc", "a%20b%0D%0Ac"},
+        {std::string("a\0b", 3), "a%00b"},
+        {"...", "..."}, // only "." and ".." are special
+    };
+
+    for (const PathCase& path_case : pathCases()) {
+        for (const auto& [value, encoded] : values) {
+            CAPTURE(path_case.name, value);
+            path_case.call(client, value);
+
+            const auto request = server.waitForRequest();
+            REQUIRE(request);
+            CHECK(request->path == path_case.before + encoded + path_case.after);
+        }
+    }
+}
+
+TEST_CASE("CurlInternalApiClient sends nothing for a value that cannot be a path segment",
+          "[CurlInternalApiClient][PathEscaping]") {
+    TestHttpServer server(200, R"({"ok": true})");
+    http::CurlInternalApiClient client(server.baseUrl(), "test-secret");
+
+    // Percent-encoding does not help here: "%2E%2E" means ".." too.
+    for (const PathCase& path_case : pathCases()) {
+        for (const std::string value : {"", ".", ".."}) {
+            CAPTURE(path_case.name, value);
+            path_case.call(client, value);
+
+            // Requests are recorded in order, so if the call above had sent
+            // one, it would be returned here instead of this one.
+            client.fetchCatalog();
+            const auto request = server.waitForRequest();
+            REQUIRE(request);
+            CHECK(request->path == "/internal/catalog");
+        }
+    }
+
+    CHECK_FALSE(client.deleteFriendRequest("ok", ".."));
+    CHECK_FALSE(client.removeFriend("ok", ".."));
+    CHECK_FALSE(client.unblockUser("ok", ".."));
 }

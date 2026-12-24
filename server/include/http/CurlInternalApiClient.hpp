@@ -98,7 +98,10 @@ class CurlInternalApiClient : public InternalApiClient {
         std::string body;
     };
 
-    std::optional<HttpResponse> request(const std::string& method, const std::string& path,
+    // std::nullopt when the request failed or `path` is std::nullopt, in
+    // which case nothing is sent.
+    std::optional<HttpResponse> request(const std::string& method,
+                                        const std::optional<std::string>& path,
                                         const std::string& body) const;
 
     std::string base_url_;
