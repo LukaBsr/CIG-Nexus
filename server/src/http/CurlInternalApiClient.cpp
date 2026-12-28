@@ -20,14 +20,18 @@ CurlInternalApiClient::CurlInternalApiClient(std::string base_url, std::string s
     : base_url_(std::move(base_url)), shared_secret_(std::move(shared_secret)) {}
 
 std::optional<CurlInternalApiClient::HttpResponse>
-CurlInternalApiClient::request(const std::string& method, const std::string& path,
+CurlInternalApiClient::request(const std::string& method, const std::optional<std::string>& path,
                                const std::string& body) const {
+    if (!path) {
+        return std::nullopt; // internalPath() refused a segment
+    }
+
     CURL* curl = curl_easy_init();
     if (!curl) {
         return std::nullopt;
     }
 
-    const std::string url = base_url_ + path;
+    const std::string url = base_url_ + *path;
     HttpResponse response;
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -127,7 +131,7 @@ std::optional<WireGuild> CurlInternalApiClient::createGuild(const std::string& n
 }
 
 bool CurlInternalApiClient::deleteGuild(const std::string& guild_id) {
-    const auto response = request("DELETE", "/internal/guilds/" + guild_id, "");
+    const auto response = request("DELETE", internalPath({"guilds", guild_id}), "");
     return response && response->status == 200;
 }
 
@@ -136,7 +140,7 @@ CurlInternalApiClient::setGuildVisibility(const std::string& guild_id,
                                           const std::string& visibility) {
     const nlohmann::json body{{"visibility", visibility}};
     const auto response =
-        request("POST", "/internal/guilds/" + guild_id + "/visibility", body.dump());
+        request("POST", internalPath({"guilds", guild_id, "visibility"}), body.dump());
     if (!response || response->status != 200) {
         return std::nullopt;
     }
@@ -177,7 +181,7 @@ std::optional<int> CurlInternalApiClient::createMembership(const std::string& gu
 bool CurlInternalApiClient::deleteMembership(const std::string& guild_id,
                                              const std::string& user_id) {
     const auto response =
-        request("DELETE", "/internal/guild-memberships/" + guild_id + "/" + user_id, "");
+        request("DELETE", internalPath({"guild-memberships", guild_id, user_id}), "");
     return response && response->status == 200;
 }
 
@@ -212,7 +216,7 @@ std::optional<std::string> CurlInternalApiClient::setMemberRole(const std::strin
                                                                 int role_rank) {
     const nlohmann::json body{{"role_rank", role_rank}};
     const auto response =
-        request("PATCH", "/internal/guild-memberships/" + guild_id + "/" + user_id, body.dump());
+        request("PATCH", internalPath({"guild-memberships", guild_id, user_id}), body.dump());
     if (!response || response->status != 200) {
         return std::nullopt;
     }
@@ -246,7 +250,7 @@ std::optional<WireChannel> CurlInternalApiClient::createChannel(const std::strin
 }
 
 bool CurlInternalApiClient::deleteChannel(const std::string& channel_id) {
-    const auto response = request("DELETE", "/internal/channels/" + channel_id, "");
+    const auto response = request("DELETE", internalPath({"channels", channel_id}), "");
     return response && response->status == 200;
 }
 
@@ -477,8 +481,7 @@ CurlInternalApiClient::fetchInvites(const std::string& guild_id) {
 
 bool CurlInternalApiClient::revokeInvite(const std::string& guild_id, const std::string& code) {
     const auto response = request(
-        "DELETE", "/internal/guild-invites/" + urlEncode(code) + "?guild_id=" + urlEncode(guild_id),
-        "");
+        "DELETE", internalPath({"guild-invites", code}, "guild_id=" + urlEncode(guild_id)), "");
     return response && response->status == 200;
 }
 
@@ -486,7 +489,7 @@ RedeemInviteResult CurlInternalApiClient::redeemInvite(const std::string& code,
                                                        const std::string& user_id) {
     const nlohmann::json body{{"user_id", user_id}};
     const auto response =
-        request("POST", "/internal/guild-invites/" + urlEncode(code) + "/redeem", body.dump());
+        request("POST", internalPath({"guild-invites", code, "redeem"}), body.dump());
     if (!response || response->status != 200) {
         return RedeemInviteResult{};
     }
@@ -552,8 +555,8 @@ CurlInternalApiClient::fetchJoinRequests(const std::string& guild_id) {
 
 std::optional<int> CurlInternalApiClient::approveJoinRequest(const std::string& guild_id,
                                                              const std::string& user_id) {
-    const auto response = request(
-        "POST", "/internal/guild-join-requests/" + guild_id + "/" + user_id + "/approve", "");
+    const auto response =
+        request("POST", internalPath({"guild-join-requests", guild_id, user_id, "approve"}), "");
     if (!response || response->status != 200) {
         return std::nullopt;
     }
@@ -573,7 +576,7 @@ std::optional<int> CurlInternalApiClient::approveJoinRequest(const std::string& 
 bool CurlInternalApiClient::rejectJoinRequest(const std::string& guild_id,
                                               const std::string& user_id) {
     const auto response =
-        request("DELETE", "/internal/guild-join-requests/" + guild_id + "/" + user_id, "");
+        request("DELETE", internalPath({"guild-join-requests", guild_id, user_id}), "");
     return response && response->status == 200;
 }
 
@@ -609,7 +612,7 @@ AcceptFriendRequestResult
 CurlInternalApiClient::acceptFriendRequest(const std::string& requester_id,
                                            const std::string& recipient_id) {
     const auto response = request(
-        "POST", "/internal/friend-requests/" + requester_id + "/" + recipient_id + "/accept", "");
+        "POST", internalPath({"friend-requests", requester_id, recipient_id, "accept"}), "");
     if (!response || response->status != 200) {
         return AcceptFriendRequestResult{};
     }
@@ -630,14 +633,14 @@ CurlInternalApiClient::acceptFriendRequest(const std::string& requester_id,
 bool CurlInternalApiClient::deleteFriendRequest(const std::string& requester_id,
                                                 const std::string& recipient_id) {
     const auto response =
-        request("DELETE", "/internal/friend-requests/" + requester_id + "/" + recipient_id, "");
+        request("DELETE", internalPath({"friend-requests", requester_id, recipient_id}), "");
     return response && response->status == 200;
 }
 
 bool CurlInternalApiClient::removeFriend(const std::string& user_id_a,
                                          const std::string& user_id_b) {
     const auto response =
-        request("DELETE", "/internal/friendships/" + user_id_a + "/" + user_id_b, "");
+        request("DELETE", internalPath({"friendships", user_id_a, user_id_b}), "");
     return response && response->status == 200;
 }
 
@@ -696,7 +699,7 @@ CurlInternalApiClient::fetchFriendRequests(const std::string& user_id) {
 }
 
 std::optional<std::string> CurlInternalApiClient::fetchFriendCode(const std::string& user_id) {
-    const auto response = request("GET", "/internal/friend-codes/" + user_id, "");
+    const auto response = request("GET", internalPath({"friend-codes", user_id}), "");
     if (!response || response->status != 200) {
         return std::nullopt;
     }
@@ -712,7 +715,8 @@ std::optional<std::string> CurlInternalApiClient::fetchFriendCode(const std::str
 }
 
 std::optional<std::string> CurlInternalApiClient::regenerateFriendCode(const std::string& user_id) {
-    const auto response = request("POST", "/internal/friend-codes/" + user_id + "/regenerate", "");
+    const auto response =
+        request("POST", internalPath({"friend-codes", user_id, "regenerate"}), "");
     if (!response || response->status != 200) {
         return std::nullopt;
     }
@@ -736,8 +740,7 @@ bool CurlInternalApiClient::blockUser(const std::string& blocker_id,
 
 bool CurlInternalApiClient::unblockUser(const std::string& blocker_id,
                                         const std::string& blocked_id) {
-    const auto response =
-        request("DELETE", "/internal/blocks/" + blocker_id + "/" + blocked_id, "");
+    const auto response = request("DELETE", internalPath({"blocks", blocker_id, blocked_id}), "");
     return response && response->status == 200;
 }
 
@@ -766,7 +769,7 @@ CurlInternalApiClient::fetchBlocks(const std::string& user_id) {
 }
 
 std::optional<WireUserProfile> CurlInternalApiClient::fetchUserProfile(const std::string& user_id) {
-    const auto response = request("GET", "/internal/users/" + user_id + "/profile", "");
+    const auto response = request("GET", internalPath({"users", user_id, "profile"}), "");
     if (!response || response->status != 200) {
         return std::nullopt;
     }
@@ -788,7 +791,7 @@ std::optional<WireUserProfile> CurlInternalApiClient::fetchUserProfile(const std
 
 std::optional<WireSessionContext>
 CurlInternalApiClient::fetchSessionContext(const std::string& user_id) {
-    const auto response = request("GET", "/internal/users/" + user_id + "/session-context", "");
+    const auto response = request("GET", internalPath({"users", user_id, "session-context"}), "");
     if (!response || response->status != 200) {
         return std::nullopt;
     }

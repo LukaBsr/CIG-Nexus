@@ -7,6 +7,7 @@
 #include "http/InternalApiClient.hpp"
 
 #include <cstddef>
+#include <initializer_list>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -28,6 +29,14 @@ std::optional<WireFriendRequest> parseWireFriendRequest(const nlohmann::json& js
 SendFriendRequestResult parseSendFriendRequestResult(const nlohmann::json& json);
 std::optional<WireBlock> parseWireBlock(const nlohmann::json& json);
 std::string urlEncode(const std::string& value);
+
+// Builds "/internal/<segment>/<segment>...[?query]" with each segment
+// percent-encoded. Ids reach here from clients, checked only to be strings,
+// and curl resolves "../" in a URL, so a path must never be built by
+// concatenating them. std::nullopt if a segment is empty, "." or "..".
+// `query` is appended as is: encode its values with urlEncode().
+std::optional<std::string> internalPath(std::initializer_list<std::string> segments,
+                                        const std::string& query = "");
 
 } // namespace http
 

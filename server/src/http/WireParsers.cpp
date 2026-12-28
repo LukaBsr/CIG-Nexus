@@ -1,7 +1,5 @@
 #include "WireParsers.hpp"
 
-#include <curl/curl.h>
-
 namespace http {
 
 size_t writeCallback(char* ptr, size_t size, size_t nmemb, void* userdata) {
@@ -268,21 +266,44 @@ std::optional<WireBlock> parseWireBlock(const nlohmann::json& json) {
     return block;
 }
 
-// URL-encodes a single query parameter value. curl_easy_escape needs a
-// live handle only to reuse its allocator; it doesn't need to be the same
-// handle the request is later performed on.
+// Percent-encodes everything except RFC 3986's unreserved characters. Written
+// out rather than calling curl_easy_escape(), which can fail and would leave
+// no safe value to return.
 std::string urlEncode(const std::string& value) {
-    CURL* curl = curl_easy_init();
-    if (!curl) {
-        return value;
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string result;
+    result.reserve(value.size());
+    for (const char c : value) {
+        const bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
+                                c == '~';
+        if (unreserved) {
+            result += c;
+            continue;
+        }
+        const auto byte = static_cast<unsigned char>(c);
+        result += '%';
+        result += kHex[byte >> 4];
+        result += kHex[byte & 0x0F];
     }
-    char* escaped = curl_easy_escape(curl, value.c_str(), static_cast<int>(value.size()));
-    std::string result = escaped ? std::string(escaped) : value;
-    if (escaped) {
-        curl_free(escaped);
-    }
-    curl_easy_cleanup(curl);
     return result;
+}
+
+std::optional<std::string> internalPath(std::initializer_list<std::string> segments,
+                                        const std::string& query) {
+    std::string path = "/internal";
+    for (const std::string& segment : segments) {
+        // Encoding cannot protect these: "%2E%2E" still means "..", and an
+        // empty segment shifts the ones after it.
+        if (segment.empty() || segment == "." || segment == "..") {
+            return std::nullopt;
+        }
+        path += "/" + urlEncode(segment);
+    }
+    if (!query.empty()) {
+        path += "?" + query;
+    }
+    return path;
 }
 
 } // namespace http
