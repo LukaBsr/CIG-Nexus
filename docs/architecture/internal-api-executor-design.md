@@ -1,6 +1,6 @@
 # Internal API Executor: Moving Handler HTTP Calls off the Event Loop
 
-**Status: proposed (2026-12-24), nothing built.**
+**Status: proposed (2026-12-24), decisions recorded 2026-12-28, nothing built.**
 Design note for [#113](https://github.com/LukaBsr/CIG-Nexus/issues/113). It
 implements step 3 of the
 [architecture review's decision](review-2026-12.md#5-decision) (Trajectory 1)
@@ -17,7 +17,7 @@ It plugs into the loop of [`event-loop-design.md`](event-loop-design.md)
 generation-tagged `ConnectionId`). No message type, field or error code
 changes. Two spec sentences do (§6.2).
 
-All `file:line` citations are against `main` at `ecaa011`. Handler files are
+All `file:line` citations are against `main` at `b8cd946`. Handler files are
 under `server/src/protocol/handlers/`.
 
 Where #113's questions are answered:
@@ -118,7 +118,7 @@ a `TARGETED` message to connections other than the caller's.
 | Site | Method | Called when | On failure |
 |---|---|---|---|
 | `DMHandler.cpp:72` | `fetchGuildIdsForUser` | the peer is offline and not a friend | treated as "no shared guild": `DM_NOT_PERMITTED` |
-| `DMHandler.cpp:87` | `fetchBlocks` | the peer is offline | treated as "not blocked": the DM is sent (§13, question 3) |
+| `DMHandler.cpp:87` | `fetchBlocks` | the peer is offline | treated as "not blocked": the DM is sent. Changes to a refusal before PR 7 (§13, decision 3) |
 
 When both checks pass, the handler increments `message_counter_`, queues
 the message on `MessagePersistenceWorker` and returns a `TARGETED`
@@ -126,7 +126,7 @@ the message on `MessagePersistenceWorker` and returns a `TARGETED`
 
 \* These 10 sites cannot tell "not found" from "timed out": the method
 returns only success or failure, so a timeout reaches the client as a
-domain error. See §6.3.
+domain error. That changes after the migration (§6.3).
 
 ### 1.3 Other calls on the loop thread
 
@@ -315,7 +315,8 @@ today. Messages the client did not ask for (chat, presence, DMs) are still
 delivered while A is in flight.
 
 **Cost:** one user's slow request delays that same user's next requests,
-including a chat message. Everyone else is unaffected (§13, question 1).
+including a chat message. Everyone else is unaffected. This cost is accepted
+(§13, decision 1).
 
 **Rejected:**
 
@@ -395,7 +396,8 @@ another user's request. Its `finish()` repeats the in-memory part of the
 check: if the caller has blocked the peer, the DM is refused; if the peer
 came online during the call and its block list is loaded
 (`session_context_ready`), the peer's session decides. If that list is not
-loaded yet, it is empty, so the result of the call decides.
+loaded yet, it is empty, so the result of the call decides, and a failed
+call refuses the DM (§13, decision 3).
 
 **Rejected:**
 
@@ -442,7 +444,7 @@ sees the disconnect before A completes.
 | Event during the call | Effect |
 |---|---|
 | Session revoked | The connection is closed by the revocation sweep, then §5.1. A write already accepted still takes effect, as it does today when the revocation comes just after it |
-| Client reconnected | The new connection is a different `ConnectionId`. It does not get the reply. For `JOIN_GUILD` and `JOIN_VIA_INVITE` the new session's `guild_ids` is not updated, the same limitation other tabs have today (§13, question 7) |
+| Client reconnected | The new connection is a different `ConnectionId`. It does not get the reply. For `JOIN_GUILD` and `JOIN_VIA_INVITE` the new session's `guild_ids` is not updated, the same limitation other tabs have today. For `JOIN_GUILD` that is a bug with its own fix (§13, decision 7) |
 | Second `IDENTIFY` on the same connection | Not possible: it waits behind the request (§4.1) |
 | Role change, guild deleted, block, friend removal | Not possible for conflicting requests: they wait for the key (§4.2). `DM_SEND` re-checks |
 | Members or officers joined or left the server | `finish()` computes recipients when it runs, so the current ones are notified |
@@ -539,13 +541,16 @@ dropped.
   call is still running. The connection would have to stay blocked anyway,
   or B would run before A's effects.
 - **A write that times out may have been committed.** The client gets an
-  error, Postgres has the change, the cache does not. This exists today and
-  is not made worse here (§13, question 5).
+  error, Postgres has the change, the cache does not. This exists today, is
+  not made worse here, and is accepted for now (§13, decision 5). It is
+  recorded in
+  [`known-issues.md`](../known-issues.md#a-write-that-times-out-but-was-committed-leaves-the-servers-memory-out-of-date-accepted-for-now).
 - **The executor never retries.** Not all writes can be repeated safely
   (`createGuild`, `redeemInvite`).
 - The 10 sites marked * in §1.2 report a timeout as "not found". The
-  migration keeps that, since each step must preserve behavior. Fixing it
-  is a separate change (§13, question 2).
+  migration keeps that, since each step must preserve behavior. A separate
+  PR after the migration makes them return `INTERNAL_ERROR` on a timeout
+  (§13, decision 2).
 
 ---
 
@@ -576,10 +581,11 @@ does not set it), shared with the public HTTP API. Four workers plus
 persistence and hydration make at most 6 concurrent internal requests.
 Four also means three calls that hang still leave one worker running.
 
-There is no latency data to compute this number from. It is a constant,
-changed for tests through a `ForTesting()` setter like the outbound limits.
-An environment variable was rejected: nobody could choose a value for it
-today, and CLAUDE.md would make it a required one.
+There is no latency data to compute this number from, so PR 6 logs what is
+needed to check it (§13, decision 8). It is a constant, changed for tests
+through a `ForTesting()` setter like the outbound limits. An environment
+variable was rejected: nobody could choose a value for it today, and
+CLAUDE.md would make it a required one.
 
 ### 7.2 Queue bound: 1024 calls
 
@@ -600,7 +606,7 @@ already covers short peaks.
 ### 7.3 curl handles
 
 `CurlInternalApiClient::request()` creates and destroys an easy handle for
-every call (`CurlInternalApiClient.cpp:25`, `:65`), so every call opens a
+every call (`CurlInternalApiClient.cpp:29`, `:69`), so every call opens a
 new TCP connection.
 
 **Decision:** keep a small list of idle easy handles inside
@@ -640,8 +646,15 @@ order is in `runShutdown()`:
 
 Discarding calls not started is safe: they changed nothing, and the client
 sees a closed connection, as for a frame that was never read. Step 1 takes
-up to 5 s, or 10 s for a `DM_SEND`. The hydration worker's drain can
-already take longer than that (§13, question 6).
+up to 5 s, or 10 s for a `DM_SEND`.
+
+Today the hydration worker's drain can take longer than that, because it
+goes through all its retries, and Docker kills the server after 10 s. Both
+change in their own PR (§13, decision 6): hydration gives up its retries at
+shutdown, and `docker-compose.yml` gets `stop_grace_period: 20s` for the
+server. That covers step 1 plus one last hydration attempt (5 s). It does
+not bound step 3: with a web service that hangs, each message still queued
+can take up to 16.5 s (three attempts).
 
 In `Server`, the executor is declared after `internal_api_client_`,
 `waker_` and the handlers, so it is destroyed, and its threads joined,
@@ -661,15 +674,20 @@ would gain nothing.
 
 ### 8.2 `SessionHydrationWorker`: later
 
-After all handlers are migrated, as its own PR. It gains two things:
+After all handlers are migrated, as its own PR (PR 15). It gains two things:
 
 - One user's failing load no longer delays other logins (§2.3). This needs
   retries to be scheduled with `Timers`, which submit the call again,
   instead of sleeping in a worker.
-- With the caller's key held shared during each attempt, an existing race
-  goes away: today an `UNBLOCK_USER` or `REMOVE_FRIEND` from another tab
-  during the load can be undone by the older snapshot, because
-  `processHydrationResults()` adds the snapshot to the session.
+- With the caller's key held shared during each attempt, the snapshot race
+  described below cannot happen.
+
+**The snapshot race is an existing bug**, not only a benefit of PR 15. Today
+an `UNBLOCK_USER` or `REMOVE_FRIEND` from another tab during the load can be
+undone by the older snapshot, because `processHydrationResults()` adds the
+snapshot to the session. The loading connection then keeps the removed block
+or friend until it reconnects. The bug is tracked separately (issue to be
+opened) and its fix does not have to wait for PR 15.
 
 It does not go first because it already runs off the loop, and its retry
 and disconnect behavior is specified and tested. `IDENTIFY` keeps replying
@@ -763,9 +781,9 @@ change no behavior come first.
 | 1 | `docs(protocol): request order and INTERNAL_ERROR on overload` (§6.2) | none (spec only) | none |
 | 2 | `refactor(server): reuse curl handles` (§7.3) | none | reuse and reconnect against `TestHttpServer`, which needs keep-alive support |
 | 3 | `refactor(server): let a handler return an internal call` (`InternalCall`, `callThen()`, `HandlerResult` in the dispatcher; every handler still returns messages) | none | `callThen()` unit tests |
-| 4 | `feat(server): InternalCallExecutor` (class only, not wired) | none | §12.1 |
+| 4 | `feat(server): InternalCallExecutor` (class only, not wired) | none | §12.1; ThreadSanitizer runs in CI from here on (§12.4) |
 | 5 | `feat(server): RequestGate and request keys` (classes only, not wired) | none | §12.2 |
-| 6 | `feat(server): run DM read-state calls off the event loop` (wiring: gate for every route, completions, read pause, shutdown; then `DMReadStateHandler`) | yes | §12.3 |
+| 6 | `feat(server): run DM read-state calls off the event loop` (wiring: gate for every route, completions, read pause, shutdown, log of wait time and call duration; then `DMReadStateHandler`) | yes | §12.3 |
 | 7 | `feat(server): run DM calls off the event loop` (`DMHandler`) | yes | `DM_SEND` re-check, DM history |
 | 8 | same for blocks (`BlockHandler`) | yes | state applied to all tabs |
 | 9 | same for friends (`FriendHandler`) | yes | both parties updated |
@@ -777,6 +795,19 @@ change no behavior come first.
 | 15 | `refactor(server): hydrate sessions through the executor` (§8.2) | yes | failing load does not delay another login |
 | 16 | `refactor(server): split InternalApiClient per domain` (§9), one or more PRs | none | none |
 
+**Separate PRs decided in §13.** They are not steps of the migration, but
+two of them must land before one:
+
+| PR | When | Decision |
+|---|---|---|
+| Fix the 23 ThreadSanitizer warnings in the tests | before PR 4 | 4 |
+| `DM_SEND` refuses when the peer's block list cannot be read | before PR 7 | 3 |
+| `INTERNAL_ERROR` instead of "not found" on a timeout, 10 sites | after the migration | 2 |
+| Hydration gives up its retries at shutdown, `stop_grace_period: 20s` | any time | 6 |
+| `JOIN_GUILD` updates all of the user's connections | any time | 7 |
+| Rate limit `BLOCK_USER`, `UNBLOCK_USER` and `REMOVE_FRIEND` | any time | 9 |
+| Hydration snapshot race | any time | §8.2 |
+
 **Why DM read state first.** It is the smallest domain that still covers
 both kinds of call: one read (`FETCH_UNREAD_COUNTS`) and one write
 (`MARK_DM_READ`). Neither changes server state, so a mistake cannot
@@ -786,7 +817,10 @@ it. Guilds come last because they change the most state.
 
 **Why the wiring is not its own PR.** With no handler using it, it could
 not be tested end to end. `DMReadStateHandler` is small enough that PR 6
-stays mostly wiring.
+stays mostly wiring. If that keeps PR 6 reviewable, the gate may still land
+first, wired on every route with all handlers still synchronous: each
+request takes its keys and releases them at once, with no behavior change.
+The choice is left to the implementer.
 
 **Why the gate covers every route from PR 6.** Otherwise a handler that is
 not migrated yet would run on the loop while a conflicting call is in
@@ -890,9 +924,10 @@ PR 7, the rest with PR 6.
   all 431 test cases pass, with 23 warnings. 22 come from tests polling
   `Server::bound_port()` while the loop thread starts the listener, and one
   from a test that duplicates a server-side `fd`
-  (`Server.eventloop.test.cpp:131`). None involves the workers. Both
-  should be fixed in a small PR before PR 4, so that a clean run means
-  something from then on. CI has no sanitizer job (§13, question 4).
+  (`Server.eventloop.test.cpp:131`). None involves the workers. Both are
+  fixed in a small PR before PR 4, so that a clean run means something from
+  then on. CI has no sanitizer job today; it gets a ThreadSanitizer job from
+  PR 4 on (§13, decision 4).
 
 ### 12.5 Not covered by automated tests
 
@@ -903,34 +938,37 @@ round trip before and after.
 
 ---
 
-## 13. Open questions
+## 13. Decisions (2026-12-28)
 
-1. **A user's own slow request blocks their own chat** (§4.1). Recommended:
-   accept. The alternative is to let `CHAT_MESSAGE`, `CHANNEL_MESSAGE` and
-   `DM_SEND` overtake, which needs exceptions such as `JOIN_GUILD` followed
-   by `CHANNEL_MESSAGE`.
-2. **Timeouts reported as "not found"** at 10 sites (§1.2, §6.3).
-   Recommended: a separate PR after the migration that returns
-   `INTERNAL_ERROR`, since the client then knows it can retry.
-3. **`DM_SEND` when the block list cannot be read** (`DMHandler.cpp:87`).
-   The DM is sent, while the shared-guild check just above refuses.
-   Hydration's rule is to refuse. Recommended: refuse with
-   `INTERNAL_ERROR`, in its own PR, before PR 7.
-4. **A ThreadSanitizer job in CI.** The suite took about a minute to run,
-   but it needs its own instrumented build. Recommended: yes, from PR 4 on.
-5. **Writes that time out but were committed** (§6.3) leave the cache wrong
-   until a restart. Options: re-read the guild after a timeout, or accept.
-   Recommended: accept for now, record it in `docs/known-issues.md`.
-6. **Shutdown time.** `docker-compose.yml` sets no `stop_grace_period`, so
-   Docker kills the server after 10 s, and hydration's drain alone can
-   exceed that. Should hydration give up its retries at shutdown?
-7. **Other tabs after `JOIN_GUILD`.** Only the connection that joined gets
-   the guild in `guild_ids`, while `APPROVE_JOIN_REQUEST` updates all of
-   the user's connections. Kept as is here. Is it intended?
-8. **Pool 4, queue 1024, wait 5 s** are estimates (§7.1). Should PR 6 log
-   the wait and call duration so that they can be checked?
-9. **Holding someone else's key.** Blocking and friend removal are not rate
-   limited, and each holds the target's key for one call. A client
-   repeating them slows that one user's friend requests. Today it slows
-   everyone. Is a rate limit on `BLOCK_USER`, `UNBLOCK_USER` and
-   `REMOVE_FRIEND` wanted?
+The open questions of the first version of this note, as decided by the
+repository owner. "Issue to be opened" marks work tracked outside #113.
+
+1. **May a user's own slow request delay their own chat?** (§4.1)
+   **Decision:** yes, accepted. `CHAT_MESSAGE`, `CHANNEL_MESSAGE` and
+   `DM_SEND` do not overtake a request in flight.
+2. **Should a timeout still be reported as "not found" at 10 sites?** (§1.2, §6.3)
+   **Decision:** no. A separate PR after the migration returns
+   `INTERNAL_ERROR` on a timeout at these sites, so the client knows it can
+   retry. Issue to be opened.
+3. **What does `DM_SEND` do when the peer's block list cannot be read?** (§1.2, §4.2)
+   **Decision:** it refuses with `INTERNAL_ERROR`, in its own PR before
+   PR 7. Issue to be opened.
+4. **Does CI get a ThreadSanitizer job?** (§12.4)
+   **Decision:** yes, from PR 4 on. The 23 existing warnings in the tests
+   are fixed in a small PR before it. Issue to be opened.
+5. **What about a write that times out but was committed?** (§6.3)
+   **Decision:** accepted for now: the cache can stay wrong until a restart.
+   Recorded in `docs/known-issues.md`.
+6. **Should hydration give up its retries at shutdown?** (§7.4)
+   **Decision:** yes, and `docker-compose.yml` gets `stop_grace_period: 20s`
+   for the server, both in their own PR. Issue to be opened.
+7. **Is it intended that `JOIN_GUILD` updates only the connection that joined?** (§5.2)
+   **Decision:** no, it is a bug. `JOIN_GUILD` must update all of the user's
+   connections, as `APPROVE_JOIN_REQUEST` does. Separate PR, issue to be
+   opened.
+8. **How are the values 4 threads, 1024 calls and 5 s checked?** (§7.1, §7.2, §6.3)
+   **Decision:** PR 6 logs the wait time and the call duration.
+9. **Are `BLOCK_USER`, `UNBLOCK_USER` and `REMOVE_FRIEND` rate limited?** (§4.2)
+   **Decision:** yes, with the existing mechanism (`util::RateLimiter`),
+   because each holds the target user's key for one call. Issue to be
+   opened.
