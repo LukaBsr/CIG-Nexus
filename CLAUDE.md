@@ -175,6 +175,7 @@ ranges as "2026-2027" or "#40 to #49".
 | `docs/architecture/overview.md` | System design: service responsibilities, data flow, routing, internal API | Adding a service or moving validation/routing |
 | `docs/architecture/gateway-transport.md` | Gateway transport contract: WebSocket side, TCP side, lifecycle | Touching gateway framing or connection handling |
 | `docs/architecture/review-2026-12.md` | Architecture review, ranked findings, decision to fix the server I/O model incrementally (Trajectory 1) | Changing the event loop, outbound delivery, internal API call paths, or gateway connection handling |
+| `docs/architecture/internal-api-executor-design.md` | Proposed design (#113): running handlers' internal API calls off the event loop, request ordering, error replies, migration order | Adding or changing an `InternalApiClient` call, or a handler that makes one |
 | `docs/auth/discord-design.md` | Discord OAuth2, sessions, Postgres persistence, internal API | Touching auth, sessions, or `/internal/*` |
 | `docs/guilds/design.md` | Guilds and channels | Touching guild/channel handlers or the write-through cache |
 | `docs/guilds/social-presence-design.md` | Invites, join requests, roles, presence, message persistence | Touching those features or presence tracking |

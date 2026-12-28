@@ -248,6 +248,35 @@ to shrink opportunistically.
 
 ---
 
+## A write that times out but was committed leaves the server's memory out of date (accepted for now)
+
+**Symptom**: the C++ server gives up on an internal API call after 5 s
+(`CURLOPT_TIMEOUT`, `server/src/http/CurlInternalApiClient.cpp`), but the
+web service may still commit the write. The client then gets an `ERROR`,
+Postgres has the change, and the server's in-memory state does not. Known
+from reading the code, not observed in practice.
+
+**Impact**: the guild cache (`GuildManager`: guilds, channels, roles,
+visibility) is loaded at startup and never read again, so it can stay wrong
+until the server restarts, and permission checks use it. Repeating the
+request repairs a role or visibility change and a `JOIN_GUILD`. It does not
+repair a deletion or a `LEAVE_GUILD`: the web service answers 404 the second
+time, so the deleted guild, channel or membership stays in the cache. A
+repeated `CREATE_GUILD` creates a second guild. Block and friend lists are
+per session and are loaded again at the next `IDENTIFY`.
+
+**Why it is accepted (decided 2026-12-28)**: the problem exists today and
+moving the calls off the event loop does not make it worse
+(`docs/architecture/internal-api-executor-design.md` §6.3 and §13,
+decision 5). The alternative considered was to read the guild again after a
+timeout.
+
+**Reopen this if** a wrong role or a deleted guild is reported after a
+timeout, or if calls reach the 5 s limit in practice. Nothing logs this
+today; PR 6 of that design note adds a log of call durations.
+
+---
+
 ## `web/test/internalIsolation.test.ts` intermittently times out under local resource contention, not a code defect
 
 **Symptom**: `npm test`'s full 59-file suite occasionally reports one
