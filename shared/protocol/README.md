@@ -1176,7 +1176,7 @@ Current error codes used by the implementation:
 | `PROTOCOL_VIOLATION` | message type or sequencing is invalid |
 | `MALFORMED_MESSAGE` | required fields are missing or invalid |
 | `NOT_IDENTIFIED` | client attempted chat before successful `IDENTIFY` |
-| `INTERNAL_ERROR` | missing internal context for request processing, or the response would exceed the `1 MiB` frame limit (see [Transport and Framing](#transport-and-framing)) |
+| `INTERNAL_ERROR` | missing internal context for request processing, or the response would exceed the `1 MiB` frame limit (see [Transport and Framing](#transport-and-framing)), or the internal API failed, timed out or is overloaded |
 | `AUTH_REQUIRED` | `IDENTIFY` sent without a `session_token` |
 | `INVALID_SESSION` | `session_token` is malformed, has an invalid signature, or was issued for a different audience or by a different issuer (missing `iss` included) |
 | `SESSION_EXPIRED` | `session_token` has passed its expiry |
@@ -1279,6 +1279,17 @@ Every other message type (`LIST_*`, `JOIN_GUILD`, `LEAVE_*`, `SET_MEMBER_ROLE`, 
   reads nothing at all is still disconnected after the period above, and
   messages it did not ask for (broadcasts, presence, direct messages) still
   count toward the limit.
+- **Request order**: requests on one connection are processed one at a time, in
+  the order received. Unrequested messages (broadcasts, presence, events caused
+  by other users) may arrive between a request and its reply. Requests not yet
+  started when the server sees the connection close are dropped. A request that
+  cannot start within 5 s of its turn coming (server busy) gets an `ERROR` with
+  code `INTERNAL_ERROR` and its `request_type`, and was not applied; that
+  `ERROR` can arrive later than 5 s. The code alone does not tell the client
+  that a request was not applied: `INTERNAL_ERROR` also covers an internal API
+  call that timed out, whose change may have been made. The 5 s limit is an
+  implementation detail, not a protocol guarantee, and may change without a
+  protocol change.
 - The server is authoritative.
 - The gateway is transport-only and does not validate protocol payloads.
 - Valid `CHAT_MESSAGE` responses are broadcast to all identified clients. `BROADCAST` never reaches a connection that hasn't completed `IDENTIFY` — an unauthenticated socket sees no lobby chat and no presence.
