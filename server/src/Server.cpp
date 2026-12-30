@@ -13,9 +13,10 @@
 
 Server::Server(uint16_t port) : port_(port), running_(false), listener_(port) {
 
+    dispatcher_.setSessionManager(&session_manager_);
     chat_handler_.setSessionManager(&session_manager_);
     identify_handler_.setSessionManager(&session_manager_);
-    // RevocationCache needs no PEM/config, so it's always safe to wire in —
+    // RevocationCache needs no PEM/config, so it's always safe to wire in,
     // unlike JwtVerifier (configureAuth()) and InternalApiClient
     // (setInternalApiClient()), which are constructed with runtime config
     // that isn't available yet at Server construction time.
@@ -37,7 +38,7 @@ Server::Server(uint16_t port) : port_(port), running_(false), listener_(port) {
     dm_read_state_handler_.setSessionManager(&session_manager_);
     dm_read_state_handler_.setDmHandler(&dm_handler_);
 
-    // shared/protocol/README.md's Rate Limits table — every handler with a
+    // shared/protocol/README.md's Rate Limits table: every handler with a
     // limited message type shares the one process-wide RateLimiter.
     chat_handler_.setRateLimiter(&rate_limiter_);
     channel_handler_.setRateLimiter(&rate_limiter_);
@@ -59,6 +60,7 @@ void Server::configureAuth(const std::string& jwt_public_key_pem,
 
 void Server::setInternalApiClient(std::unique_ptr<http::InternalApiClient> client) {
     internal_api_client_ = std::move(client);
+    dispatcher_.setInternalApiClient(internal_api_client_.get());
     guild_handler_.setInternalApiClient(internal_api_client_.get());
     channel_handler_.setInternalApiClient(internal_api_client_.get());
     invite_handler_.setInternalApiClient(internal_api_client_.get());
@@ -80,7 +82,7 @@ void Server::setInternalApiClient(std::unique_ptr<http::InternalApiClient> clien
 
     // IDENTIFY hardening (B2): same constructed-here-not-at-Server-
     // construction reasoning as message_worker_ above. IdentifyHandler no
-    // longer holds an InternalApiClient at all — this worker (and
+    // longer holds an InternalApiClient at all: this worker (and
     // processHydrationResults(), which drains it) fully own the
     // post-IDENTIFY load instead.
     hydration_worker_ = std::make_unique<session::SessionHydrationWorker>(
