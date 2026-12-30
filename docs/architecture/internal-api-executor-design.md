@@ -525,6 +525,13 @@ at a time, in the order received; unrequested messages may arrive between a
 request and its reply; requests not started when the connection closes are
 dropped.
 
+**2026-12-30:** the last rule changed with
+[#135](https://github.com/LukaBsr/CIG-Nexus/issues/135): when the client ends
+the connection, the requests received before that are processed, within limits;
+they are dropped only when the server ends it. See "Requests sent just before
+disconnecting" in the spec. The executor has to keep this: a connection whose
+input has ended closes once its last request has completed.
+
 ### 6.3 Timeouts
 
 - The call keeps its 5 s `CURLOPT_TIMEOUT`. `DM_SEND` can make two, so 10 s.
