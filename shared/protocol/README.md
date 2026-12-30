@@ -1244,6 +1244,9 @@ In-memory, per-process, per-`user_id`, reset on server restart (`util::RateLimit
 | `JOIN_VIA_INVITE` | 10 / minute | blunts brute-forcing invite codes, alongside code entropy (`docs/guilds/social-presence-design.md` §1.2) |
 | `REQUEST_JOIN` | 5 / minute | |
 | `SEND_FRIEND_REQUEST`, `ADD_FRIEND_BY_CODE` | 10 / minute, shared bucket | shared so alternating between the two doesn't double the effective rate |
+| `REMOVE_FRIEND` | 10 / minute | same rate as adding a friend, in its own bucket: removing friends doesn't use up the friend request budget |
+| `BLOCK_USER` | 10 / minute, shared bucket with `UNBLOCK_USER` | same rate as a friend request: also one deliberate action on one other user |
+| `UNBLOCK_USER` | 10 / minute, shared bucket with `BLOCK_USER` | shared because each undoes the other: alternating between the two on one user would otherwise double the effective rate |
 | `REGENERATE_FRIEND_CODE` | 3 / hour | |
 | `CREATE_GUILD` | 10 / hour | |
 | `CHAT_MESSAGE` | 20 / 10 seconds | |
@@ -1251,7 +1254,7 @@ In-memory, per-process, per-`user_id`, reset on server restart (`util::RateLimit
 | `DM_SEND` | 20 / 10 seconds | |
 | `MARK_DM_READ` | 10 / 10 seconds | a backstop against a misbehaving client — the web client is expected to debounce its own sends well under this |
 
-Every other message type (`LIST_*`, `JOIN_GUILD`, `LEAVE_*`, `SET_MEMBER_ROLE`, `SET_GUILD_VISIBILITY`, `APPROVE_JOIN_REQUEST`/`REJECT_JOIN_REQUEST`, blocking, `FETCH_HISTORY`, `FETCH_UNREAD_COUNTS`, ...) is currently unthrottled.
+Every other message type (`LIST_*`, `JOIN_GUILD`, `LEAVE_*`, `SET_MEMBER_ROLE`, `SET_GUILD_VISIBILITY`, `APPROVE_JOIN_REQUEST`/`REJECT_JOIN_REQUEST`, `FETCH_HISTORY`, `FETCH_UNREAD_COUNTS`, ...) is currently unthrottled.
 
 ## Behavior Notes
 
@@ -1309,7 +1312,7 @@ Current implementation limitations:
 - presence (`PRESENCE_UPDATE`) leaks online/offline status across guild boundaries — every identified client learns it for every other identified user, regardless of shared guild membership. Consistent with, not a regression from, the existing baseline above (guild existence and membership-by-id are already visible to every identified client with no privacy model)
 - `VOICE` channels are metadata-only: the type is modeled and validated, but there is no audio transport or voice presence
 - no TLS between gateway and server (plain TCP)
-- rate limiting on protocol messages covers invite creation/redemption, join requests, friend requests/codes, guild creation, and the three message-send types — see [Rate Limits](#rate-limits) for exact thresholds; everything else is unthrottled. The web app's own `/api/*` routes (OAuth, profile, appearance, avatar) are separately rate limited (Redis-backed)
+- rate limiting on protocol messages covers invite creation/redemption, join requests, friend requests/codes, friend removal, blocking/unblocking, guild creation, the three message-send types, and `MARK_DM_READ` (see [Rate Limits](#rate-limits) for exact thresholds); everything else is unthrottled. The web app's own `/api/*` routes (OAuth, profile, appearance, avatar) are separately rate limited (Redis-backed)
 - sessions and presence are in-memory and reset when the server restarts (clients must reconnect and re-`IDENTIFY`); identity, guilds, channels, memberships, messages, friends, blocks, and profiles are durable in Postgres via the web app's internal API
 - message persistence is asynchronous with bounded retry, so a message that was delivered live can be missing from history if the persistence path stays down past the retry budget
 
