@@ -94,7 +94,8 @@ class RaceFixture {
         api = client.get();
         server_.setInternalApiClient(std::move(client));
         thread_ = std::thread([this] { server_.start(); });
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        // CHECK, not REQUIRE: throwing here would destroy a joinable thread_.
+        CHECK(waitUntilStarted(server_));
     }
 
     // Also runs when a REQUIRE fails: a held worker would block stop().
