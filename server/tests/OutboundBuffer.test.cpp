@@ -529,6 +529,25 @@ TEST_CASE("flush to a reset TCP peer returns Error, without SIGPIPE", "[Outbound
 // lastProgress()
 // ----------------------------------------------------------------------------
 
+TEST_CASE("clear drops everything queued, a partly sent frame included", "[OutboundBuffer]") {
+    SocketPair pair(kSmallSndbuf);
+    OutboundBuffer buffer(1024 * 1024);
+    REQUIRE(buffer.enqueue(encodeFrame(std::string(512 * 1024, 'a'))) == EnqueueResult::Queued);
+    REQUIRE(buffer.flush(pair.writer()) == FlushResult::Pending);
+    REQUIRE(buffer.frontOffset() > 0);
+
+    buffer.clear();
+    CHECK(buffer.empty());
+    CHECK(buffer.queuedBytes() == 0);
+    CHECK(buffer.frontOffset() == 0);
+    CHECK(buffer.flush(pair.writer()) == FlushResult::Drained);
+
+    // The whole cap is available again, and accounted for from zero.
+    const EncodedFrame full = encodeFrame(std::string(1024 * 1024 - 4, 'b'));
+    CHECK(buffer.enqueue(full) == EnqueueResult::Queued);
+    CHECK(buffer.queuedBytes() == full->size());
+}
+
 TEST_CASE("lastProgress advances only when flush writes bytes", "[OutboundBuffer]") {
     SocketPair pair(kSmallSndbuf);
     OutboundBuffer buffer;

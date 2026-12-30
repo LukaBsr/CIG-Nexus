@@ -194,7 +194,22 @@ void Server::processFrames(Connection& conn) {
         processFrame(conn, frame);
     }
 
-    if (!state.closing && !setReadPaused(conn, over_watermark)) {
+    if (state.closing) {
+        return;
+    }
+
+    const bool all_processed = state.unprocessed_frames.empty() && state.input_ended;
+    if (all_processed || (state.hung_up && over_watermark)) {
+        if (!all_processed) {
+            std::cout << "Client gone, dropping the rest of its requests (fd=" << conn.fd()
+                      << ", frames=" << state.unprocessed_frames.size()
+                      << ", input_ended=" << (state.input_ended ? "yes" : "no") << ")" << std::endl;
+        }
+        markClosing(conn, state.hung_up.value_or(CloseReason::ReadClosed), state.close_detail);
+        return;
+    }
+
+    if (!setReadPaused(conn, over_watermark)) {
         markClosing(conn, CloseReason::WriteFailed, strerror(errno));
     }
 }
