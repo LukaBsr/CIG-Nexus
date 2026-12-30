@@ -118,11 +118,12 @@ a `TARGETED` message to connections other than the caller's.
 | Site | Method | Called when | On failure |
 |---|---|---|---|
 | `DMHandler.cpp:72` | `fetchGuildIdsForUser` | the peer is offline and not a friend | treated as "no shared guild": `DM_NOT_PERMITTED` |
-| `DMHandler.cpp:87` | `fetchBlocks` | the peer is offline | treated as "not blocked": the DM is sent. Changes to a refusal before PR 7 (§13, decision 3) |
+| `DMHandler.cpp:87` | `fetchBlocks` | the peer is offline, or online with its block list still loading | refused with `INTERNAL_ERROR` since #142 (§13, decision 3). Before, the DM was sent |
 
 When both checks pass, the handler increments `message_counter_`, queues
 the message on `MessagePersistenceWorker` and returns a `TARGETED`
-`DM_MESSAGE`. A DM to an online peer makes no internal call.
+`DM_MESSAGE`. A DM to an online peer whose block list is loaded makes no
+internal call.
 
 \* These 10 sites cannot tell "not found" from "timed out": the method
 returns only success or failure, so a timeout reaches the client as a
@@ -688,6 +689,12 @@ undone by the older snapshot, because `processHydrationResults()` adds the
 snapshot to the session. The loading connection then keeps the removed block
 or friend until it reconnects. The bug is tracked separately (issue to be
 opened) and its fix does not have to wait for PR 15.
+
+**Update (2026-12-30): fixed separately
+([#147](https://github.com/LukaBsr/CIG-Nexus/issues/147)).** A session
+records the entries removed while its load is in flight, and
+`SessionManager::applySessionContext()` skips them when it adds the
+snapshot. PR 15 can drop that record once the caller's key covers the load.
 
 It does not go first because it already runs off the loop, and its retry
 and disconnect behavior is specified and tested. `IDENTIFY` keeps replying

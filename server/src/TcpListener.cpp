@@ -15,18 +15,18 @@ namespace {
 
 // docs/guilds/social-presence-design.md §3.3: mitigates the half-open-connection
 // gap (a peer that stops responding without the OS ever surfacing a read
-// failure — network partition, laptop sleep). Not a full fix: a user can
+// failure: network partition, laptop sleep). Not a full fix: a user can
 // show "online" for up to ~kKeepaliveIdleSeconds +
 // kKeepaliveIntervalSeconds * kKeepaliveProbeCount after actually going
 // dark. Explicitly tuned rather than left at OS defaults, which are often
-// hours on Linux — that would make presence's offline transition
+// hours on Linux: that would make presence's offline transition
 // practically unusable for anything but a clean close.
 constexpr int kKeepaliveIdleSeconds = 30;     // idle time before the first probe
 constexpr int kKeepaliveIntervalSeconds = 10; // time between probes
 constexpr int kKeepaliveProbeCount = 3;       // failed probes before the OS reports the fd dead
 
 // Best-effort: a failure to enable/tune keepalive shouldn't fail accept()
-// itself — it's a mitigation for a gap that already existed, not a
+// itself: it's a mitigation for a gap that already existed, not a
 // correctness requirement for the connection to function.
 void enableKeepalive(int fd) {
     int enable = 1;
@@ -38,6 +38,19 @@ void enableKeepalive(int fd) {
     ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
     ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
     ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
+}
+
+// #133: with Nagle's algorithm on, a small frame waits for the previous one
+// to be acknowledged, up to about 40 ms if the peer delays its ACKs. The event
+// loop already sends everything queued in one iteration together, so there is
+// little left for Nagle to merge. Best-effort like the keepalive options: a
+// failure costs latency, not the connection.
+void disableNagle(int fd) {
+    int enable = 1;
+    if (::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable)) == -1) {
+        std::cerr << "Failed to set TCP_NODELAY (fd=" << fd << "): " << strerror(errno)
+                  << std::endl;
+    }
 }
 
 // #120: during a sustained fd shortage the event loop retries accept() about
@@ -188,6 +201,7 @@ AcceptResult TcpListener::accept() {
     }
 
     enableKeepalive(client_fd);
+    disableNagle(client_fd);
 
     return {AcceptResult::Status::Accepted, client_fd};
 }

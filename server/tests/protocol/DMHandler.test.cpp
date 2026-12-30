@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "persistence/MessagePersistenceWorker.hpp"
+#include "protocol/MessageDispatcher.hpp"
 #include "protocol/handlers/DMHandler.hpp"
 #include "session/SessionManager.hpp"
 #include "util/RateLimiter.hpp"
@@ -223,6 +225,94 @@ TEST_CASE(
     alice.friend_ids = {"u_2"};
     f.api.blocks_to_return = {
         {"u_999", "someone-else", "2026-01-01T00:00:00Z", std::nullopt, std::nullopt}};
+
+    const auto response =
+        f.handler.handleDmSend(make_message("DM_SEND", {{"user_id", "u_2"}, {"content", "hi"}}), 1);
+
+    REQUIRE(response.type == "DM_MESSAGE");
+}
+
+// --- DM_SEND: the peer's block list cannot be read (#142) ----------------
+
+TEST_CASE("DMHandler DM_SEND returns INTERNAL_ERROR, delivers nothing and persists nothing when "
+          "the offline peer's block list cannot be read") {
+    Fixture f;
+    session::Session& alice = f.identify(1, "alice");
+    SECTION("friend") {
+        alice.friend_ids = {"u_2"};
+    }
+    SECTION("shared guild") {
+        alice.guild_ids = {"g_1"};
+        f.api.guild_ids_for_user_to_return = {"g_1"};
+    }
+
+    persistence::MessagePersistenceWorker worker(&f.api);
+    worker.start();
+    f.handler.setMessagePersistenceWorker(&worker);
+
+    // Through the dispatcher, which stamps request_type on the ERROR.
+    protocol::MessageDispatcher dispatcher;
+    dispatcher.registerHandler("DM_SEND", [&f](const protocol::Message& message, int fd) {
+        return std::vector<protocol::Message>{f.handler.handleDmSend(message, fd)};
+    });
+    const auto request = make_message("DM_SEND", {{"user_id", "u_2"}, {"content", "hi"}});
+
+    f.api.fail_fetch_blocks = true;
+    const auto refused = dispatcher.dispatch(request, 1);
+
+    REQUIRE(refused.size() == 1);
+    REQUIRE(refused[0].type == "ERROR");
+    REQUIRE(refused[0].payload["code"] == "INTERNAL_ERROR");
+    REQUIRE(refused[0].payload["request_type"] == "DM_SEND");
+    REQUIRE(refused[0].scope == protocol::Scope::DIRECT);
+    REQUIRE(refused[0].target_fds.empty());
+    REQUIRE(f.handler.highestIssuedMessageId() == 0);
+
+    // Once the list is readable the same request goes through. It is also
+    // the only one persisted, which proves the refused one was not queued.
+    f.api.fail_fetch_blocks = false;
+    const auto sent = dispatcher.dispatch(request, 1);
+    worker.stop(); // drains the queue before returning
+
+    REQUIRE(sent.size() == 1);
+    REQUIRE(sent[0].type == "DM_MESSAGE");
+    REQUIRE(f.api.created_messages.size() == 1);
+    REQUIRE(f.api.created_messages[0].message_id == sent[0].payload["message_id"].get<int>());
+}
+
+TEST_CASE("DMHandler DM_SEND reads the block list live while the online peer's own is loading") {
+    Fixture f;
+    session::Session& alice = f.identify(1, "alice");
+    session::Session& bob = f.identify(2, "bob");
+    alice.friend_ids = {"u_2"};
+    bob.session_context_ready = false; // blocked_user_ids is empty but means nothing yet
+    const auto request = make_message("DM_SEND", {{"user_id", "u_2"}, {"content", "hi"}});
+
+    SECTION("peer has blocked the caller") {
+        f.api.blocks_to_return = {
+            {"u_1", "alice", "2026-01-01T00:00:00Z", std::nullopt, std::nullopt}};
+        const auto response = f.handler.handleDmSend(request, 1);
+        REQUIRE(response.type == "ERROR");
+        REQUIRE(response.payload["code"] == "DM_NOT_PERMITTED");
+    }
+    SECTION("list cannot be read") {
+        f.api.fail_fetch_blocks = true;
+        const auto response = f.handler.handleDmSend(request, 1);
+        REQUIRE(response.type == "ERROR");
+        REQUIRE(response.payload["code"] == "INTERNAL_ERROR");
+        REQUIRE(response.target_fds.empty());
+    }
+    SECTION("peer has not blocked the caller") {
+        REQUIRE(f.handler.handleDmSend(request, 1).type == "DM_MESSAGE");
+    }
+}
+
+TEST_CASE("DMHandler DM_SEND to a loaded online peer does not depend on the internal API") {
+    Fixture f;
+    session::Session& alice = f.identify(1, "alice");
+    f.identify(2, "bob");
+    alice.friend_ids = {"u_2"};
+    f.api.fail_fetch_blocks = true;
 
     const auto response =
         f.handler.handleDmSend(make_message("DM_SEND", {{"user_id", "u_2"}, {"content", "hi"}}), 1);

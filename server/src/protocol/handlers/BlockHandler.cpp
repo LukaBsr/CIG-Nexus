@@ -69,6 +69,11 @@ Message BlockHandler::handleBlockUser(const Message& message, int fd) const {
     // account being updated is the caller's own, not the other party's.
     for (int caller_fd : session_manager_->getFdsForUser(session->user_id)) {
         session_manager_->addBlockedUser(caller_fd, target_user_id);
+        // blockUser() also deleted the friendship, for both users.
+        session_manager_->removeFriend(caller_fd, target_user_id);
+    }
+    for (int target_fd : session_manager_->getFdsForUser(target_user_id)) {
+        session_manager_->removeFriend(target_fd, session->user_id);
     }
 
     Message response;

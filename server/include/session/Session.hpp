@@ -57,6 +57,13 @@ struct Session {
     // user_id. Appended at the end for the same positional-aggregate-init
     // reason display_name/avatar_url were.
     bool session_context_ready = false;
+    // Entries removed from blocked_user_ids/friend_ids while that load is in
+    // flight. Its result may have been read before the removal, so
+    // SessionManager::applySessionContext() skips these ids. Added entries
+    // need no such record: they are in the lists themselves. Unused, and
+    // empty, once session_context_ready is true.
+    std::vector<std::string> unblocked_while_loading = {};
+    std::vector<std::string> unfriended_while_loading = {};
 };
 
 } // namespace session
