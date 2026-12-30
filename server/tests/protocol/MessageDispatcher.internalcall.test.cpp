@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "../CapturedStderr.hpp"
 #include "../http/FakeInternalApiClient.hpp"
 #include "protocol/CallThen.hpp"
 #include "protocol/MessageBuilders.hpp"
@@ -168,6 +169,27 @@ TEST_CASE("MessageDispatcher answers an exception in finish() with INTERNAL_ERRO
 
     requireInternalError(fixture.request("MARK_DM_READ"), "MARK_DM_READ");
     REQUIRE(fixture.client.mark_dm_read_call_count == 1);
+}
+
+// #136: what() may quote client text, so it is bounded and escaped in the log.
+TEST_CASE("MessageDispatcher logs a bounded, single-line message for a failed call",
+          "[InternalCall][Logging]") {
+    Fixture fixture;
+    fixture.dispatcher.registerHandler("DM_SEND", [](const Message&, int) {
+        return callThen(
+            [](http::InternalApiClient&) -> bool {
+                throw std::runtime_error("bad\nForged line" + std::string(100000, 'T'));
+            },
+            [](const Requester&, const bool&) { return std::vector<Message>{}; });
+    });
+
+    test_helpers::CapturedStderr log;
+    requireInternalError(fixture.request("DM_SEND"), "DM_SEND");
+
+    const std::string text = log.text();
+    CHECK(text.find(R"(bad\nForged lineTTT)") != std::string::npos);
+    CHECK(text.size() < 1200);
+    CHECK(text.find('\n') == text.size() - 1);
 }
 
 // Before the call, nothing changes: Server still reports it as

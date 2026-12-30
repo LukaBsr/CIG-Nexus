@@ -36,3 +36,17 @@ TEST_CASE("MessageParser rejects non-object JSON") {
     const auto bytes = to_bytes("[1,2,3]");
     REQUIRE_THROWS_AS(protocol::parse_message(bytes), std::runtime_error);
 }
+
+// #136: the parse error quotes the token the parser stopped on, and is logged.
+TEST_CASE("MessageParser bounds the client text quoted in a parse error") {
+    const auto bytes = to_bytes("{\"type\":\"" + std::string(100000, 'A') + "\n");
+    try {
+        static_cast<void>(protocol::parse_message(bytes));
+        FAIL("expected a parse error");
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        CHECK(what.starts_with("Invalid JSON payload: "));
+        CHECK(what.ends_with(" bytes)"));
+        CHECK(what.size() < 256);
+    }
+}

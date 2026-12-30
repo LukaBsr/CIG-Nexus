@@ -2,6 +2,7 @@
 
 #include "protocol/MessageBuilders.hpp"
 #include "session/SessionManager.hpp"
+#include "util/LogSanitizer.hpp"
 
 #include <exception>
 #include <iostream>
@@ -27,7 +28,8 @@ void MessageDispatcher::registerHandler(const std::string& type, Handler handler
 std::vector<Message> MessageDispatcher::dispatch(const Message& message, int fd) const {
     const auto it = handlers_.find(message.type);
     if (it == handlers_.end()) {
-        throw std::runtime_error("Unknown message type: " + message.type);
+        // The exception message ends up in the server log (#136).
+        throw std::runtime_error("Unknown message type: " + util::sanitizeForLog(message.type));
     }
 
     HandlerResult result = it->second(message, fd);
@@ -62,7 +64,8 @@ std::vector<Message> MessageDispatcher::runCall(InternalCall& call, const std::s
         call.run(*internal_api_client_);
         return call.finish(requester);
     } catch (const std::exception& e) {
-        std::cerr << "Internal call error (" << request_type << ", fd=" << fd << "): " << e.what()
+        std::cerr << "Internal call error (" << request_type << ", fd=" << fd
+                  << "): " << util::sanitizeForLog(e.what(), util::kMaxLoggedErrorBytes)
                   << std::endl;
         return {make_error_message("INTERNAL_ERROR", "Failed to process the request")};
     }

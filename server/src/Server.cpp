@@ -1,6 +1,7 @@
 #include "Server.hpp"
 #include "protocol/MessageBuilders.hpp"
 #include "protocol/MessageParser.hpp"
+#include "util/LogSanitizer.hpp"
 
 #include <cerrno>
 #include <chrono>
@@ -221,7 +222,9 @@ void Server::processFrame(Connection& conn, const std::vector<uint8_t>& frame) {
     try {
         message = protocol::parse_message(frame);
     } catch (const std::exception& e) {
-        std::cerr << "Parse error (fd=" << fd << "): " << e.what() << std::endl;
+        std::cerr << "Parse error (fd=" << fd
+                  << "): " << util::sanitizeForLog(e.what(), util::kMaxLoggedErrorBytes)
+                  << std::endl;
         return;
     }
 
@@ -229,7 +232,9 @@ void Server::processFrame(Connection& conn, const std::vector<uint8_t>& frame) {
     try {
         responses = dispatcher_.dispatch(message, fd);
     } catch (const std::exception& e) {
-        std::cerr << "Dispatch error (fd=" << fd << "): " << e.what() << std::endl;
+        std::cerr << "Dispatch error (fd=" << fd
+                  << "): " << util::sanitizeForLog(e.what(), util::kMaxLoggedErrorBytes)
+                  << std::endl;
         protocol::Message error = protocol::make_error_message(
             "PROTOCOL_VIOLATION", "Unknown message type: " + message.type);
         protocol::tag_error_with_request_type(error, message.type);
