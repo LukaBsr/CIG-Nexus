@@ -1,6 +1,7 @@
 # Internal API Executor: Moving Handler HTTP Calls off the Event Loop
 
-**Status: proposed (2026-12-24), decisions recorded 2026-12-28, executor not built.**
+**Status: proposed (2026-12-24), decisions recorded 2026-12-28, executor class
+built 2026-12-30 but not used by the server yet.**
 Design note for [#113](https://github.com/LukaBsr/CIG-Nexus/issues/113). It
 implements step 3 of the
 [architecture review's decision](review-2026-12.md#5-decision) (Trajectory 1)
@@ -21,6 +22,26 @@ changes. Two spec sentences do (§6.2).
 ([#144](https://github.com/LukaBsr/CIG-Nexus/issues/144)): hydration gives
 up its retries at shutdown and the server has a 20 s `stop_grace_period`.
 §7.4 is updated; §2.1 describes the worker before that change.
+
+**2026-12-30:** PR 4 (§11) is built: `protocol::InternalCallExecutor`, as §7
+describes it, with the tests of §12.1. Nothing in `Server` uses it before
+PR 6. Choices this note left open:
+
+- The revocation poll (§8.3) has its own function, `submitToFront()`, which
+  §7 does not list. Its call never expires and is accepted when the queue is
+  full. While it waits it takes a place in the queue, so `submit()` can refuse
+  one call earlier. "At most one in flight" is for the caller to ensure.
+- A call may still start exactly at its deadline; it expires after it. The 5 s
+  limit itself is not in the executor: the caller computes `start_before`. An
+  expired call keeps its place in the queue until a worker picks it up.
+- Calls submitted before `start()` wait for it. `stop()` is final: later calls
+  are refused, and `start()` does nothing.
+- Every completion returns its call object, but `finish()` may only be called
+  on a `Done` one: the others have no result.
+- The executor logs an exception thrown by `run()`, with the request id. The
+  completion does not carry its text.
+- The counter of queued calls (§12.4) and the durations to log (§13,
+  decision 8) are left to PR 6, their first user.
 
 All `file:line` citations are against `main` at `b8cd946`. Handler files are
 under `server/src/protocol/handlers/`.
