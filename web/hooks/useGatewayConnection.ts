@@ -49,6 +49,12 @@ import {
   type UnreadCounts
 } from "@/lib/dm/unreadCounts";
 import {
+  type PendingJoins,
+  requestJoin as addPendingJoin,
+  resolveFailed,
+  resolveJoined
+} from "@/lib/guilds/pendingJoins";
+import {
   mapBlock,
   mapChannel,
   mapChannelMessage,
@@ -223,6 +229,7 @@ export function useGatewayConnection({ dmViewOpen }: UseGatewayConnectionOptions
   // MARK_DM_READ marks up to.
   const activeThreadMaxIdRef = useRef(0);
   const highestSeenRef = useRef<HighestSeen>({});
+  const pendingJoinsRef = useRef<PendingJoins>([]);
 
   useEffect(() => {
     myUserIdRef.current = myUserId;
@@ -325,6 +332,15 @@ export function useGatewayConnection({ dmViewOpen }: UseGatewayConnectionOptions
               next.delete(guild.guildId);
               return next;
             });
+
+            // Joined from another tab, or a join request was approved: the
+            // guild appears in the rail, but this tab keeps what it shows.
+            const { pending, requestedHere } = resolveJoined(pendingJoinsRef.current, guild.guildId);
+            pendingJoinsRef.current = pending;
+            if (!requestedHere) {
+              break;
+            }
+
             setActiveGuildId(guild.guildId);
             setChannels(msg.channels.map(mapChannel));
             setActiveChannelId(null);
@@ -626,6 +642,9 @@ export function useGatewayConnection({ dmViewOpen }: UseGatewayConnectionOptions
               markReadScheduler.onError();
               break;
             }
+            if (msg.request_type === "JOIN_GUILD") {
+              pendingJoinsRef.current = resolveFailed(pendingJoinsRef.current);
+            }
             setLastError(msg.message ?? msg.code ?? "Unknown error");
             break;
 
@@ -659,7 +678,10 @@ export function useGatewayConnection({ dmViewOpen }: UseGatewayConnectionOptions
     clearLastCreatedInvite: () => setLastCreatedInvite(null),
     sendChatMessage: (content) => sendChatMessageWire(content),
     createGuild: (name, visibility) => sendCreateGuild(name, visibility),
-    joinGuild: (guildId) => sendJoinGuild(guildId),
+    joinGuild: (guildId) => {
+      pendingJoinsRef.current = addPendingJoin(pendingJoinsRef.current, guildId);
+      sendJoinGuild(guildId);
+    },
     requestJoin: (guildId) => sendRequestJoin(guildId),
     selectGuild: (guildId) => {
       setActiveGuildId(guildId);
