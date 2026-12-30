@@ -271,6 +271,8 @@ Successful chat responses currently include metadata such as:
 - See [docs/frontend-rebuild-plan.md](docs/frontend-rebuild-plan.md) for the web client's component/hook structure and its live wire-casing convention.
 - See [docs/known-issues.md](docs/known-issues.md) for a living list of found-but-not-reliably-reproduced bugs.
 - See [CHANGELOG.md](CHANGELOG.md) for release history and [CLAUDE.md](CLAUDE.md) for contributor/assistant conventions (Git workflow, protocol-spec-first rule).
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, conventions and tests before you open an issue or a pull request.
+- See [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 - See [docs/architecture-audit.md](docs/architecture-audit.md), [docs/ci-audit.md](docs/ci-audit.md), and [docs/security-audit.md](docs/security-audit.md) for the repository's standing audits.
 
 ## Status
