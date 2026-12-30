@@ -100,6 +100,10 @@ services:
   server:
     build: ./server
     restart: unless-stopped
+    # Docker's default is 10s. A stop waits for the internal API calls in
+    # progress (5s timeout each) and saves the messages already delivered
+    # (docs/architecture/internal-api-executor-design.md §7.4).
+    stop_grace_period: 20s
     ports:
       - "4242:4242"
     environment:
