@@ -83,6 +83,26 @@ TEST_CASE("TcpListener enables and tunes SO_KEEPALIVE on accepted sockets") {
     ::close(server_fd);
 }
 
+// #133: small frames must not wait for the ACK of the previous one.
+TEST_CASE("TcpListener sets TCP_NODELAY on accepted sockets") {
+    TcpListener listener(0);
+    listener.start();
+
+    const int client_fd = connect_loopback(listener.bound_port());
+    REQUIRE(client_fd >= 0);
+
+    const int server_fd = accept_with_retry(listener);
+    REQUIRE(server_fd >= 0);
+
+    int nodelay = 0;
+    socklen_t len = sizeof(nodelay);
+    REQUIRE(::getsockopt(server_fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, &len) == 0);
+    CHECK(nodelay != 0);
+
+    ::close(client_fd);
+    ::close(server_fd);
+}
+
 // #120: which accept() errors end the server and which do not.
 TEST_CASE("classifyAcceptErrno sorts accept() errors by what the server should do") {
     CHECK(classifyAcceptErrno(EAGAIN) == AcceptErrorClass::NoPending);

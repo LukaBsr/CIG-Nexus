@@ -40,6 +40,19 @@ void enableKeepalive(int fd) {
     ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
 }
 
+// #133: with Nagle's algorithm on, a small frame waits for the previous one
+// to be acknowledged, up to about 40 ms if the peer delays its ACKs. The event
+// loop already sends everything queued in one iteration together, so there is
+// little left for Nagle to merge. Best-effort like the keepalive options: a
+// failure costs latency, not the connection.
+void disableNagle(int fd) {
+    int enable = 1;
+    if (::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable)) == -1) {
+        std::cerr << "Failed to set TCP_NODELAY (fd=" << fd << "): " << strerror(errno)
+                  << std::endl;
+    }
+}
+
 // #120: during a sustained fd shortage the event loop retries accept() about
 // ten times a second, so the log line for it is held to one per second.
 constexpr std::chrono::seconds kExhaustionLogInterval{1};
@@ -188,6 +201,7 @@ AcceptResult TcpListener::accept() {
     }
 
     enableKeepalive(client_fd);
+    disableNagle(client_fd);
 
     return {AcceptResult::Status::Accepted, client_fd};
 }
