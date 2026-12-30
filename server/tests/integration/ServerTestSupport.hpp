@@ -2,6 +2,7 @@
 #define CIG_NEXUS_TESTS_INTEGRATION_SERVER_TEST_SUPPORT_HPP
 
 #include "../auth/TestJwtHelper.hpp"
+#include "Server.hpp"
 
 #include <arpa/inet.h>
 #include <chrono>
@@ -10,6 +11,7 @@
 #include <nlohmann/json.hpp>
 #include <string>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 
 // ----------------------------------------------------------------------------
@@ -100,6 +102,26 @@ inline std::string make_session_token(EVP_PKEY* key, const std::string& user_id,
                            {"iat", now_seconds()},   {"exp", now_seconds() + 900},
                            {"iss", "cig-nexus-web"}, {"aud", "cig-nexus-server"}};
     return test_helpers::signTestJwt(key, header, payload);
+}
+
+template <typename Predicate>
+bool waitFor(Predicate predicate, std::chrono::milliseconds limit = std::chrono::seconds(2)) {
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (!predicate()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+// Waits for a Server::start() running on another thread to finish its startup.
+// Call it before bound_port(): reading the flag is what orders the listener's
+// setup before this thread's use of it.
+inline bool waitUntilStarted(const Server& server) {
+    return waitFor([&server] { return server.startupCompleteForTesting(); },
+                   std::chrono::seconds(10));
 }
 
 } // namespace server_test_support

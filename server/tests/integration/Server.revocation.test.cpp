@@ -73,7 +73,7 @@ TEST_CASE("Server's revocation sweep closes a live revoked session and only that
     server.setRevocationPollIntervalForTesting(std::chrono::milliseconds(50));
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     // Each IDENTIFY is followed by the user's own online PRESENCE_UPDATE,
     // which the server only broadcasts once the post-IDENTIFY hydration
