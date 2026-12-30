@@ -146,6 +146,20 @@ TEST_CASE("Connection readFromSocket returns false on a clean disconnect") {
     REQUIRE_FALSE(conn.readFromSocket());
 }
 
+TEST_CASE("Connection keeps the frames read together with the end of the stream") {
+    auto [server_fd, peer_fd] = make_socket_pair();
+    set_nonblocking(server_fd);
+    Connection conn(server_fd);
+
+    send_framed(peer_fd, R"({"type":"PING"})");
+    ::close(peer_fd);
+
+    REQUIRE_FALSE(conn.readFromSocket());
+    const auto frames = conn.pollFrames();
+    REQUIRE(frames.size() == 1);
+    REQUIRE(frame_to_string(frames[0]) == R"({"type":"PING"})");
+}
+
 TEST_CASE("Connection readFromSocket returns false, without throwing, when the peer resets the "
           "connection") {
     auto [server_fd, peer_fd] = make_tcp_pair();

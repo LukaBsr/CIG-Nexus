@@ -95,9 +95,15 @@ void Server::reapAndFlush() {
 }
 
 void Server::flushConnection(Connection& conn) {
+    if (conn.loopState().hung_up) {
+        return;
+    }
     const OutboundBuffer::FlushResult result = conn.outbound().flush(conn.fd());
-    if (result == OutboundBuffer::FlushResult::Error ||
-        !setWriteArmed(conn, result == OutboundBuffer::FlushResult::Pending)) {
+    if (result == OutboundBuffer::FlushResult::Error) {
+        hangUp(conn, CloseReason::WriteFailed, strerror(errno));
+        return;
+    }
+    if (!setWriteArmed(conn, result == OutboundBuffer::FlushResult::Pending)) {
         markClosing(conn, CloseReason::WriteFailed, strerror(errno));
         return;
     }
@@ -105,6 +111,20 @@ void Server::flushConnection(Connection& conn) {
         conn.outbound().queuedBytes() <= OutboundBuffer::kResumeReadsAt) {
         resumable_.push_back(conn.id());
     }
+}
+
+void Server::hangUp(Connection& conn, CloseReason reason, std::string detail) {
+    Connection::LoopState& state = conn.loopState();
+    if (state.hung_up) {
+        return;
+    }
+    state.hung_up = reason;
+    state.close_detail = std::move(detail);
+    conn.outbound().clear();
+    // Makes epoll report EPOLLHUP from now on, whatever the interest set and
+    // whatever the error was, so the remaining input gets read. Received bytes
+    // stay readable. Fails if the connection is already down, which is fine.
+    static_cast<void>(::shutdown(conn.fd(), SHUT_RDWR));
 }
 
 bool Server::updateInterest(Connection& conn, bool read_paused, bool write_armed) {
@@ -165,13 +185,14 @@ void Server::checkStalled() {
     const std::vector<int> armed(write_armed_.begin(), write_armed_.end());
     for (const int fd : armed) {
         Connection& conn = *connections_.at(fd);
-        if (conn.loopState().closing ||
+        if (conn.loopState().closing || conn.loopState().hung_up ||
             !conn.outbound().stalled(Timers::Clock::now(), stall_timeout_)) {
             continue;
         }
         // The loop itself may have been blocked for that long (internal API
         // calls still run on it), in which case the peer had no chance to
         // take anything. Offer the data once more before giving up on it.
+        // If that fails, the buffer is empty and no longer stalled.
         flushConnection(conn);
         if (conn.outbound().stalled(Timers::Clock::now(), stall_timeout_)) {
             markClosing(conn, CloseReason::Stalled);
@@ -265,29 +286,25 @@ void Server::handleConnectionEvent(ConnectionId id, std::uint32_t mask) {
     }
 
     if ((mask & (EPOLLERR | EPOLLHUP)) != 0) {
-        static_cast<void>(closeConnection(it, CloseReason::ReadClosed));
-        return;
-    }
-
-    if ((mask & EPOLLOUT) != 0) {
+        hangUp(conn, CloseReason::ReadClosed);
+    } else if ((mask & EPOLLOUT) != 0) {
         flushConnection(conn);
     }
 
-    if (conn.loopState().closing || (mask & (EPOLLIN | EPOLLRDHUP)) == 0) {
+    if (conn.loopState().closing || (mask & (EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP)) == 0) {
         return;
     }
-    if (!conn.readFromSocket()) {
-        static_cast<void>(closeConnection(it, CloseReason::ReadClosed));
-        return;
-    }
+    // Not closed yet if this was the end: the client's last frames may have
+    // come with it (#135). processFrames() closes it after them.
+    conn.loopState().input_ended = !conn.readFromSocket();
 
     // FrameDecoder throws on a zero or larger-than-1-MiB length prefix.
     // That is one client's protocol violation: drop that connection through
     // the same path as a read failure instead of letting the exception end
     // start() for everyone (#117).
     try {
-        // Nothing older is waiting: a connection with frames left to process
-        // is paused, so it is not read from.
+        // Appended: a connection that hung up while paused still has older
+        // frames waiting.
         for (std::vector<uint8_t>& frame : conn.pollFrames()) {
             conn.loopState().unprocessed_frames.push_back(std::move(frame));
         }

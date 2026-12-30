@@ -45,6 +45,19 @@ ctest                                     # or ./tests/cig-nexus-tests
 `BUILD_TESTS` defaults to `ON`; pass `-DBUILD_TESTS=OFF` to build the app
 only (the Dockerfile does).
 
+Running the tests under ThreadSanitizer (from `server/`, in its own build
+directory; the instrumented objects must not mix with a normal build):
+
+```bash
+cmake -S . -B build/tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=thread"
+cmake --build build/tsan --target cig-nexus-tests
+./build/tsan/tests/cig-nexus-tests        # must report no warnings; exits 66 on any
+```
+
+A test that runs `Server::start()` on another thread calls
+`waitUntilStarted(server)` (`server/tests/integration/ServerTestSupport.hpp`)
+before `bound_port()`; a sleep there is a data race.
+
 Formatting: CI pins `clang-format==18.1.8` and checks with `--Werror`. A
 different local version disagrees on existing lines, so use the pinned one
 in a venv and never run `clang-format -i` with a system binary:

@@ -8,8 +8,8 @@
 
 #include <arpa/inet.h>
 #include <atomic>
+#include <catch2/catch_test_macros.hpp>
 #include <cerrno>
-#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <dirent.h>
@@ -27,6 +27,8 @@
 
 namespace loop_test_support {
 
+using server_test_support::waitFor;
+
 inline constexpr const char* kHello = R"({"type":"HELLO","version":"0.1","client":"web"})";
 
 // Runs Server::start() on a thread; stops and joins on destruction, also when
@@ -41,7 +43,8 @@ class RunningServer {
                   start_threw_ = true;
               }
           }) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        // CHECK, not REQUIRE: throwing here would destroy a joinable thread_.
+        CHECK(server_test_support::waitUntilStarted(server_));
     }
 
     ~RunningServer() { stopAndJoin(); }
@@ -236,18 +239,6 @@ inline std::string bulkyChat() {
         content += "\\u0001";
     }
     return R"({"type":"CHAT_MESSAGE","content":")" + content + R"("})";
-}
-
-template <typename Predicate>
-bool waitFor(Predicate predicate, std::chrono::milliseconds limit = std::chrono::seconds(2)) {
-    const auto deadline = std::chrono::steady_clock::now() + limit;
-    while (!predicate()) {
-        if (std::chrono::steady_clock::now() >= deadline) {
-            return false;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    return true;
 }
 
 inline std::vector<int> openFds() {

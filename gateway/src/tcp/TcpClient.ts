@@ -9,6 +9,7 @@ export class TcpClient {
 	private buffer: Buffer = Buffer.alloc(0);
 	private messageCallback: ((payload: Buffer) => void) | null = null;
 	private closeCallback: (() => void) | null = null;
+	private drainCallback: (() => void) | null = null;
 
 	constructor(host: string, port: number) {
 		this.host = host;
@@ -52,6 +53,12 @@ export class TcpClient {
 				}
 			});
 
+			socket.on("drain", () => {
+				if (this.drainCallback) {
+					this.drainCallback();
+				}
+			});
+
 			socket.on("close", () => {
 				if (this.closeCallback) {
 					this.closeCallback();
@@ -62,13 +69,31 @@ export class TcpClient {
 		});
 	}
 
-	send(payload: Buffer): void {
+	/**
+	 * Queues the payload as one frame. Returns false when the socket's write
+	 * buffer is full: the caller should stop sending until onDrain. Nothing is
+	 * ever refused, a closed connection drops the payload and returns true.
+	 */
+	send(payload: Buffer): boolean {
 		if (!this.socket || this.socket.destroyed) {
-			return;
+			return true;
 		}
 
 		const frame = encodeFrame(payload);
-		this.socket.write(frame);
+		return this.socket.write(frame);
+	}
+
+	/** Stops reading from the server; TCP flow control then slows it down. */
+	pause(): void {
+		this.socket?.pause();
+	}
+
+	resume(): void {
+		this.socket?.resume();
+	}
+
+	get isPaused(): boolean {
+		return this.socket?.isPaused() ?? false;
 	}
 
 	onMessage(callback: (payload: Buffer) => void): void {
@@ -77,6 +102,11 @@ export class TcpClient {
 
 	onClose(callback: () => void): void {
 		this.closeCallback = callback;
+	}
+
+	/** Called when everything queued by send() was written, after it returned false. */
+	onDrain(callback: () => void): void {
+		this.drainCallback = callback;
 	}
 
 	close(): void {

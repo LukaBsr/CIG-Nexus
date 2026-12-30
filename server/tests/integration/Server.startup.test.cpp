@@ -7,7 +7,6 @@
 #include "ServerTestSupport.hpp"
 
 #include <arpa/inet.h>
-#include <chrono>
 #include <netinet/in.h>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -36,7 +35,7 @@ TEST_CASE("Server hydrates the guild catalog from InternalApiClient at startup")
     server.setInternalApiClient(std::move(api));
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd = tcp_connect(server.bound_port());
     REQUIRE(fd >= 0);
@@ -67,8 +66,8 @@ TEST_CASE("Server hydrates the guild catalog from InternalApiClient at startup")
 // must not become valid again just because the process restarted —
 // pollRevocationCache() has to run once, synchronously, before the accept
 // loop (mirroring hydrateGuildCatalog() above), not only on the first
-// interval tick ~30s later. This test only waits 50ms, so it would fail on
-// a revert to the interval-only behavior.
+// interval tick ~30s later. This test only waits for startup to finish, so it
+// would fail on a revert to the interval-only behavior.
 // ----------------------------------------------------------------------------
 
 TEST_CASE("Server rejects an already-revoked session immediately at startup, without waiting for "
@@ -82,7 +81,7 @@ TEST_CASE("Server rejects an already-revoked session immediately at startup, wit
     server.setInternalApiClient(std::move(api));
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd = tcp_connect(server.bound_port());
     REQUIRE(fd >= 0);

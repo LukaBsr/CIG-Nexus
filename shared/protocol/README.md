@@ -1069,6 +1069,8 @@ Client to server:
 
 Validation: `content` must be non-empty and at most 500 characters (`MALFORMED_MESSAGE`, same limit as `CHAT_MESSAGE`); `user_id` must not be the caller's own id (`PROTOCOL_VIOLATION`); the caller and `user_id` must be friends or share at least one guild membership, and neither must have blocked the other (`DM_NOT_PERMITTED` otherwise — this single code covers both "no shared context" and "blocked," deliberately indistinguishable, same reasoning as [Blocking](#blocking)'s silent-failure section). This permission check runs fresh on **every** `DM_SEND`, not once when a conversation starts — a thread that was legitimately opened while the two shared a guild goes silently inert (new sends rejected) if that guild is later left and the two never became friends; existing history stays fully readable regardless.
 
+When the server cannot check the peer's block list (for example because the internal API failed or timed out), the DM is refused with `INTERNAL_ERROR`: it is neither delivered nor persisted.
+
 On success, `Scope::TARGETED` to every connection identified as either participant:
 
 ```json
@@ -1289,15 +1291,33 @@ Every other message type (`LIST_*`, `JOIN_GUILD`, `LEAVE_*`, `SET_MEMBER_ROLE`, 
   count toward the limit.
 - **Request order**: requests on one connection are processed one at a time, in
   the order received. Unrequested messages (broadcasts, presence, events caused
-  by other users) may arrive between a request and its reply. Requests not yet
-  started when the server sees the connection close are dropped. A request that
-  cannot start within 5 s of its turn coming (server busy) gets an `ERROR` with
+  by other users) may arrive between a request and its reply. What happens to
+  requests not yet started when the connection ends is described in the next
+  bullet. A request that cannot start within 5 s of its turn coming (server busy) gets an `ERROR` with
   code `INTERNAL_ERROR` and its `request_type`, and was not applied; that
   `ERROR` can arrive later than 5 s. The code alone does not tell the client
   that a request was not applied: `INTERNAL_ERROR` also covers an internal API
   call that timed out, whose change may have been made. The 5 s limit is an
   implementation detail, not a protocol guarantee, and may change without a
   protocol change.
+- **Requests sent just before disconnecting**: a client may send requests and
+  close at once. The server processes the complete requests it received before
+  the end of the stream, in order, and then closes the connection. An incomplete
+  last frame is dropped. Limits:
+  - Replies to these requests are best effort. Once the last request is
+    processed, the server writes what the socket takes at that moment and drops
+    the rest. A client that needs every reply must keep the connection open
+    until it has read them.
+  - A client that shut down only its sending side is still throttled as
+    described under "Slow consumers": its remaining requests are processed as
+    it reads the replies, and dropped if it reads nothing for the stall period.
+  - A client that is gone (it closed the connection or reset it) cannot receive
+    anything. Its remaining requests are processed until 1 MiB of messages it
+    can no longer receive has accumulated, and the ones after that are dropped.
+    This limit is an implementation detail, like those of "Slow consumers".
+  - When the server is the one ending the connection (revoked session, failed
+    `IDENTIFY` hydration, slow consumer, invalid frame size, server shutdown),
+    requests not yet started are dropped.
 - The server is authoritative.
 - The gateway is transport-only and does not validate protocol payloads.
 - Valid `CHAT_MESSAGE` responses are broadcast to all identified clients. `BROADCAST` never reaches a connection that hasn't completed `IDENTIFY` — an unauthenticated socket sees no lobby chat and no presence.

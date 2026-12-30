@@ -83,6 +83,20 @@ TEST_CASE("BlockHandler BLOCK_USER success updates every connection of the calle
     REQUIRE(f.sessions.getSession(11)->blocked_user_ids == std::vector<std::string>{"u_2"});
 }
 
+TEST_CASE("BlockHandler BLOCK_USER ends the friendship on every connection of both users") {
+    Fixture f;
+    f.identify(1, "alice").friend_ids = {"u_2", "u_3"};
+    f.identify(11, "alice-second-tab").friend_ids = {"u_2", "u_3"};
+    f.sessions.getSession(11)->user_id = "u_1"; // same account, second connection
+    f.identify(2, "bob").friend_ids = {"u_1", "u_3"};
+
+    f.handler.handleBlockUser(make_message("BLOCK_USER", {{"user_id", "u_2"}}), 1);
+
+    REQUIRE(f.sessions.getSession(1)->friend_ids == std::vector<std::string>{"u_3"});
+    REQUIRE(f.sessions.getSession(11)->friend_ids == std::vector<std::string>{"u_3"});
+    REQUIRE(f.sessions.getSession(2)->friend_ids == std::vector<std::string>{"u_3"});
+}
+
 TEST_CASE("BlockHandler BLOCK_USER maps internal API failure to USER_NOT_FOUND") {
     Fixture f;
     f.identify(1, "alice");

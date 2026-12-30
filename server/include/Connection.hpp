@@ -16,7 +16,7 @@ class FrameDecoder;
 // Why a connection is being closed. Selects the log line
 // Server::closeConnection() writes, so every call site keeps its own text.
 enum class CloseReason {
-    ReadClosed,      // EOF or socket error, from readFromSocket() or epoll
+    ReadClosed,      // EOF or socket error, and the frames before it processed
     FrameError,      // FrameDecoder rejected a length prefix (#118)
     Revoked,         // revocation sweep matched the session
     HydrationFailed, // post-IDENTIFY load exhausted its retries
@@ -50,10 +50,18 @@ class Connection {
         // iterations unless read_paused: a pause can come in the middle of
         // what one read brought in.
         std::deque<std::vector<uint8_t>> unprocessed_frames;
+        // Nothing more will come from the socket. The connection closes once
+        // unprocessed_frames is empty.
+        bool input_ended = false;
+        // Set once the peer cannot receive anything any more, to the reason
+        // to close with; frames it sent before may still be unread. From then
+        // on outbound() is never flushed and only measures how much was
+        // produced for nobody. See Server::hangUp().
+        std::optional<CloseReason> hung_up;
         // Set once the connection is condemned but not yet closed. From then
         // on nothing is queued for it and no frame of it is processed.
         std::optional<CloseReason> closing;
-        std::string close_detail; // for the log line, may be empty
+        std::string close_detail; // of closing or hung_up, may be empty
     };
     ~Connection();
 
@@ -63,7 +71,8 @@ class Connection {
     int fd() const;
     ConnectionId id() const;
     // Reads until the socket is empty or the budget above is spent. False
-    // means the connection is over: EOF or a socket error.
+    // means nothing more will come: EOF or a socket error. What this call read
+    // before that is kept, and pollFrames() still returns it.
     bool readFromSocket();
     std::vector<std::vector<uint8_t>> pollFrames();
 
