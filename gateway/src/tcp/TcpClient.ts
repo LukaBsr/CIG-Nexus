@@ -22,6 +22,9 @@ export class TcpClient {
 			this.socket = socket;
 
 			socket.once("connect", () => {
+				// Without this, a small frame waits until the server has
+				// acknowledged the previous one (Nagle's algorithm).
+				socket.setNoDelay(true);
 				resolve();
 			});
 

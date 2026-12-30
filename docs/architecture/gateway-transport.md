@@ -77,6 +77,7 @@ Server-facing transport:
 - framing: 4-byte big-endian payload size prefix
 - payload type: JSON bytes
 - default server endpoint: `localhost:4242`
+- Nagle's algorithm is disabled (`TCP_NODELAY`), as on the server's side of the connection
 
 The gateway encodes outgoing frames and extracts incoming frames using the same framing rules documented in the shared protocol README.
 
