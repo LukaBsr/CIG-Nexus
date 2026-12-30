@@ -3,6 +3,8 @@
 
 #include "protocol/Message.hpp"
 
+#include <string>
+
 namespace session {
 class SessionManager;
 struct Session;
@@ -10,6 +12,10 @@ struct Session;
 
 namespace http {
 class InternalApiClient;
+}
+
+namespace util {
+class RateLimiter;
 }
 
 namespace protocol {
@@ -21,14 +27,19 @@ class BlockHandler {
   public:
     void setSessionManager(session::SessionManager* session_manager);
     void setInternalApiClient(http::InternalApiClient* internal_api_client);
+    void setRateLimiter(util::RateLimiter* rate_limiter);
 
     Message handleBlockUser(const Message& message, int fd) const;
     Message handleUnblockUser(const Message& message, int fd) const;
     Message handleListBlocks(const Message& message, int fd) const;
 
   private:
+    // BLOCK_USER and UNBLOCK_USER draw on one budget; false once it is spent.
+    bool allowBlockChange(const std::string& user_id) const;
+
     session::SessionManager* session_manager_ = nullptr;
     http::InternalApiClient* internal_api_client_ = nullptr;
+    util::RateLimiter* rate_limiter_ = nullptr;
 };
 
 } // namespace protocol

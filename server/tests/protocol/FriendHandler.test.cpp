@@ -6,6 +6,8 @@
 
 #include "../http/FakeInternalApiClient.hpp"
 
+#include <chrono>
+
 namespace {
 
 protocol::Message make_message(const std::string& type, nlohmann::json extra = {}) {
@@ -19,7 +21,8 @@ protocol::Message make_message(const std::string& type, nlohmann::json extra = {
 struct Fixture {
     session::SessionManager sessions;
     test_helpers::FakeInternalApiClient api;
-    util::RateLimiter limiter;
+    std::chrono::steady_clock::time_point now{}; // tests move it instead of sleeping
+    util::RateLimiter limiter{[this] { return now; }};
     protocol::FriendHandler handler;
 
     Fixture() {
@@ -33,6 +36,11 @@ struct Fixture {
         session.username = username;
         session.user_id = "u_" + std::to_string(fd);
         return session;
+    }
+
+    protocol::Message removeFriend(int fd) {
+        return handler.handleRemoveFriend(make_message("REMOVE_FRIEND", {{"user_id", "u_9"}}),
+                                          fd)[0];
     }
 };
 
@@ -380,4 +388,55 @@ TEST_CASE("FriendHandler REGENERATE_FRIEND_CODE returns RATE_LIMITED after the h
     REQUIRE(limited.type == "ERROR");
     REQUIRE(limited.payload["code"] == "RATE_LIMITED");
     REQUIRE(f.api.regenerate_friend_code_call_count == 3);
+}
+
+TEST_CASE("FriendHandler REMOVE_FRIEND returns RATE_LIMITED after the per-minute cap, without "
+          "calling the internal API again") {
+    Fixture f;
+    f.identify(1, "alice");
+    f.identify(9, "zoe");
+
+    for (int i = 0; i < 10; ++i) {
+        REQUIRE(f.removeFriend(1).type == "FRIEND_REMOVED");
+    }
+
+    const auto limited =
+        f.handler.handleRemoveFriend(make_message("REMOVE_FRIEND", {{"user_id", "u_9"}}), 1);
+    REQUIRE(limited.size() == 1); // nothing reaches the other user
+    REQUIRE(limited[0].type == "ERROR");
+    REQUIRE(limited[0].scope == protocol::Scope::DIRECT);
+    REQUIRE(limited[0].payload["code"] == "RATE_LIMITED");
+    REQUIRE(f.api.remove_friend_call_count == 10);
+}
+
+TEST_CASE("FriendHandler REMOVE_FRIEND rate limit does not affect other users or friend requests") {
+    Fixture f;
+    f.identify(1, "alice");
+    f.identify(2, "bob");
+    f.api.send_friend_request_returns = http::SendFriendRequestResult{
+        http::SendFriendRequestOutcome::REQUEST_CREATED, "u_9", "zoe"};
+
+    for (int i = 0; i < 10; ++i) {
+        REQUIRE(f.removeFriend(1).type == "FRIEND_REMOVED");
+    }
+    REQUIRE(f.removeFriend(1).payload["code"] == "RATE_LIMITED");
+
+    REQUIRE(f.removeFriend(2).type == "FRIEND_REMOVED");
+    const auto request = f.handler.handleSendFriendRequest(
+        make_message("SEND_FRIEND_REQUEST", {{"user_id", "u_9"}}), 1);
+    REQUIRE(request[0].type == "FRIEND_REQUEST_SENT");
+}
+
+TEST_CASE("FriendHandler REMOVE_FRIEND rate limit resets once the window has elapsed") {
+    Fixture f;
+    f.identify(1, "alice");
+    for (int i = 0; i < 10; ++i) {
+        REQUIRE(f.removeFriend(1).type == "FRIEND_REMOVED");
+    }
+
+    f.now += std::chrono::seconds(59);
+    REQUIRE(f.removeFriend(1).payload["code"] == "RATE_LIMITED");
+
+    f.now += std::chrono::seconds(2);
+    REQUIRE(f.removeFriend(1).type == "FRIEND_REMOVED");
 }

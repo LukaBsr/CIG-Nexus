@@ -49,6 +49,7 @@ Server::Server(uint16_t port) : port_(port), running_(false), listener_(port) {
     invite_handler_.setRateLimiter(&rate_limiter_);
     join_request_handler_.setRateLimiter(&rate_limiter_);
     friend_handler_.setRateLimiter(&rate_limiter_);
+    block_handler_.setRateLimiter(&rate_limiter_);
 
     registerRoutes();
 }

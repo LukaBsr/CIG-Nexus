@@ -10,7 +10,9 @@ the plan. Not built, or built differently:
   `util::RateLimiter` in the C++ protocol layer instead (10/minute, one
   shared bucket for both message types — alternating between them doesn't
   double the effective rate). `REGENERATE_FRIEND_CODE` (3/hour) was added
-  too, though this checklist item doesn't name it. See
+  too, though this checklist item doesn't name it. **2026-12-30 update**
+  (#146): `BLOCK_USER`/`UNBLOCK_USER` (10/minute, one shared bucket) and
+  `REMOVE_FRIEND` (10/minute) are limited by the same mechanism. See
   `shared/protocol/README.md`'s Rate Limits section for current
   thresholds. Every other §5 checklist box remains a design-time item, not
   a completion marker.
