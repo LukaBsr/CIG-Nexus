@@ -219,6 +219,7 @@ class FakeInternalApiClient : public http::InternalApiClient {
     }
 
     bool removeFriend(const std::string&, const std::string&) override {
+        ++remove_friend_call_count;
         return !fail_remove_friend;
     }
 
@@ -251,8 +252,14 @@ class FakeInternalApiClient : public http::InternalApiClient {
         return friend_code_to_return;
     }
 
-    bool blockUser(const std::string&, const std::string&) override { return !fail_block_user; }
-    bool unblockUser(const std::string&, const std::string&) override { return !fail_unblock_user; }
+    bool blockUser(const std::string&, const std::string&) override {
+        ++block_user_call_count;
+        return !fail_block_user;
+    }
+    bool unblockUser(const std::string&, const std::string&) override {
+        ++unblock_user_call_count;
+        return !fail_unblock_user;
+    }
     std::optional<std::vector<http::WireBlock>> fetchBlocks(const std::string&) override {
         if (fail_fetch_blocks) {
             return std::nullopt;
@@ -390,6 +397,9 @@ class FakeInternalApiClient : public http::InternalApiClient {
     int send_friend_request_call_count = 0;
     int add_friend_by_code_call_count = 0;
     int regenerate_friend_code_call_count = 0;
+    int remove_friend_call_count = 0;
+    int block_user_call_count = 0;
+    int unblock_user_call_count = 0;
     int fetch_session_context_call_count = 0;
     int mark_dm_read_call_count = 0;
 

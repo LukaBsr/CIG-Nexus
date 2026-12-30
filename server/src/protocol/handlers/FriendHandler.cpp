@@ -328,6 +328,13 @@ std::vector<Message> FriendHandler::handleRemoveFriend(const Message& message, i
         return {makeError("INTERNAL_ERROR", "Friend context unavailable")};
     }
 
+    // shared/protocol/README.md's Rate Limits table: 10 / minute, separate
+    // from the "friend-request" bucket.
+    if (rate_limiter_ &&
+        !rate_limiter_->allow("remove-friend", session->user_id, std::chrono::minutes(1), 10)) {
+        return {makeError("RATE_LIMITED", "Too many friend removals, please try again later")};
+    }
+
     const std::string other_user_id = message.payload["user_id"].get<std::string>();
     if (!internal_api_client_->removeFriend(session->user_id, other_user_id)) {
         return {makeError("FRIEND_NOT_FOUND", "Not friends with that user")};

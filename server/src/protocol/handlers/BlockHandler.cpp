@@ -4,6 +4,9 @@
 #include "protocol/MessageBuilders.hpp"
 #include "protocol/handlers/HandlerSupport.hpp"
 #include "session/SessionManager.hpp"
+#include "util/RateLimiter.hpp"
+
+#include <chrono>
 
 namespace protocol {
 
@@ -13,6 +16,18 @@ void BlockHandler::setSessionManager(session::SessionManager* session_manager) {
 
 void BlockHandler::setInternalApiClient(http::InternalApiClient* internal_api_client) {
     internal_api_client_ = internal_api_client;
+}
+
+void BlockHandler::setRateLimiter(util::RateLimiter* rate_limiter) {
+    rate_limiter_ = rate_limiter;
+}
+
+// shared/protocol/README.md's Rate Limits table: 10 / minute, one bucket for
+// BLOCK_USER and UNBLOCK_USER so alternating between the two doesn't double
+// the effective rate.
+bool BlockHandler::allowBlockChange(const std::string& user_id) const {
+    return !rate_limiter_ ||
+           rate_limiter_->allow("block-change", user_id, std::chrono::minutes(1), 10);
 }
 
 Message BlockHandler::handleBlockUser(const Message& message, int fd) const {
@@ -38,6 +53,10 @@ Message BlockHandler::handleBlockUser(const Message& message, int fd) const {
     const std::string target_user_id = message.payload["user_id"].get<std::string>();
     if (target_user_id == session->user_id) {
         return makeError("PROTOCOL_VIOLATION", "Cannot block yourself");
+    }
+
+    if (!allowBlockChange(session->user_id)) {
+        return makeError("RATE_LIMITED", "Too many block changes, please try again later");
     }
 
     if (!internal_api_client_->blockUser(session->user_id, target_user_id)) {
@@ -79,6 +98,11 @@ Message BlockHandler::handleUnblockUser(const Message& message, int fd) const {
     }
 
     const std::string target_user_id = message.payload["user_id"].get<std::string>();
+
+    if (!allowBlockChange(session->user_id)) {
+        return makeError("RATE_LIMITED", "Too many block changes, please try again later");
+    }
+
     if (!internal_api_client_->unblockUser(session->user_id, target_user_id)) {
         return makeError("USER_NOT_FOUND", "No such block");
     }
