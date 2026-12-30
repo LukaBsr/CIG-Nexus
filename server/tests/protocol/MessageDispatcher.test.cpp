@@ -69,7 +69,7 @@ TEST_CASE("MessageDispatcher returns handler response") {
 }
 
 // docs/guilds/social-presence-design.md §1.9's ARBITRATION: the whole point of the
-// widened contract — a handler notifying two different recipients with two
+// widened contract: a handler notifying two different recipients with two
 // different payloads from one client action (e.g. a future
 // APPROVE_JOIN_REQUEST). Nothing shipped today actually returns more than
 // one element, so this is the mechanism's only coverage until Step 6.
