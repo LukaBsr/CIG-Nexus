@@ -59,6 +59,8 @@ jobs:
   # single warning fails the step. Same commands as CLAUDE.md.
   thread-sanitizer:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read # checkout only
 
     steps:
       - *checkout
