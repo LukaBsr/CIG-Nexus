@@ -1061,6 +1061,8 @@ Client to server:
 
 Validation: `content` must be non-empty and at most 500 characters (`MALFORMED_MESSAGE`, same limit as `CHAT_MESSAGE`); `user_id` must not be the caller's own id (`PROTOCOL_VIOLATION`); the caller and `user_id` must be friends or share at least one guild membership, and neither must have blocked the other (`DM_NOT_PERMITTED` otherwise — this single code covers both "no shared context" and "blocked," deliberately indistinguishable, same reasoning as [Blocking](#blocking)'s silent-failure section). This permission check runs fresh on **every** `DM_SEND`, not once when a conversation starts — a thread that was legitimately opened while the two shared a guild goes silently inert (new sends rejected) if that guild is later left and the two never became friends; existing history stays fully readable regardless.
 
+When the server cannot check the peer's block list (for example because the internal API failed or timed out), the DM is refused with `INTERNAL_ERROR`: it is neither delivered nor persisted.
+
 On success, `Scope::TARGETED` to every connection identified as either participant:
 
 ```json
