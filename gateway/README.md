@@ -15,6 +15,7 @@ It does:
 - forward messages between browser and server
 - close both sides when either side disconnects
 - ping every WebSocket every 30 s and terminate connections that stop answering
+- stop reading one side while the other does not take its data, so memory per connection stays bounded
 - close only the offending connection on a message the frame format cannot carry (empty: `1007`, over 1 MiB: `1009`) or an invalid frame from the server
 
 It does not:
@@ -36,7 +37,7 @@ Typical browser flow through the gateway:
 5. Browser sends `CHAT_MESSAGE` messages.
 6. Server broadcasts normalized chat payloads.
 7. Browser may also send guild/channel messages (`CREATE_GUILD`,
-   `JOIN_CHANNEL`, `CHANNEL_MESSAGE`, etc.) at any point after `IDENTIFY` —
+   `JOIN_CHANNEL`, `CHANNEL_MESSAGE`, etc.) at any point after `IDENTIFY`:
    the gateway forwards these identically to chat messages, since it doesn't
    inspect message type. See
    [../shared/protocol/README.md](../shared/protocol/README.md) for the full
@@ -142,6 +143,7 @@ src/
 `src/tcp/TcpClient.ts`
 
 - wraps a single Node.js TCP socket
+- reports a full write buffer and lets the caller pause reads
 - manages an internal receive buffer
 - extracts complete framed messages
 
@@ -154,7 +156,6 @@ src/
 ## Current Limitations
 
 - no reconnection logic
-- no backpressure handling
 - no TLS
 - no rate limiting
 - no gateway-side metrics or structured logging
