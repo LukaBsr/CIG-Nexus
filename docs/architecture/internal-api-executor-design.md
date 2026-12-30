@@ -26,6 +26,7 @@ up its retries at shutdown and the server has a 20 s `stop_grace_period`.
 **2026-12-30:** decision 4 (§13) is built too, ahead of PR 4
 ([#143](https://github.com/LukaBsr/CIG-Nexus/issues/143)): CI runs the
 server tests under ThreadSanitizer (§12.4).
+
 **2026-12-30:** PR 4 (§11) is built: `protocol::InternalCallExecutor`, as §7
 describes it, with the tests of §12.1. Nothing in `Server` uses it before
 PR 6. Choices this note left open:
