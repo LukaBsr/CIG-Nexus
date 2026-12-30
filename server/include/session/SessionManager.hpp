@@ -33,14 +33,25 @@ class SessionManager {
     void removeGuildMembership(int socket_fd, const std::string& guild_id);
     bool isMemberOfGuild(int socket_fd, const std::string& guild_id) const;
 
+    // Membership belongs to the user (shared/protocol/README.md, JOIN_GUILD),
+    // so a handler that changes it goes through these two, which update every
+    // connection currently identified as user_id.
+    // Returns the updated fds, the recipients of GUILD_JOINED. May be empty.
+    std::vector<int> addGuildMembershipForUser(const std::string& user_id,
+                                               const std::string& guild_id);
+    // Also clears the active channel of each of those connections if it is one
+    // of channel_ids, the guild's channels: CHANNEL_MESSAGE is sent and
+    // delivered on the active channel alone, without a membership check.
+    void removeGuildMembershipForUser(const std::string& user_id, const std::string& guild_id,
+                                      const std::vector<std::string>& channel_ids);
+
     void setActiveChannel(int socket_fd, const std::string& channel_id);
     void clearActiveChannel(int socket_fd);
 
     // docs/social/friends-dms-design.md §2.8/§3.3: mirrors
     // addGuildMembership/removeGuildMembership's per-connection-mutation
-    // shape exactly — a caller updates every connection of the affected
-    // user_id itself by looping getFdsForUser() and calling this once per
-    // fd, same as APPROVE_JOIN_REQUEST already does for guild_ids.
+    // shape exactly. A caller updates every connection of the affected
+    // user_id itself by looping getFdsForUser() and calling this once per fd.
     void addBlockedUser(int socket_fd, const std::string& blocked_user_id);
     void removeBlockedUser(int socket_fd, const std::string& blocked_user_id);
     // docs/social/friends-dms-design.md §3.3: same shape, for friend_ids.

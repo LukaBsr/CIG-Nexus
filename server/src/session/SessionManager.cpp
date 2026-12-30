@@ -134,6 +134,28 @@ void SessionManager::removeGuildMembership(int socket_fd, const std::string& gui
     ids.erase(std::remove(ids.begin(), ids.end(), guild_id), ids.end());
 }
 
+std::vector<int> SessionManager::addGuildMembershipForUser(const std::string& user_id,
+                                                           const std::string& guild_id) {
+    const std::vector<int> fds = getFdsForUser(user_id);
+    for (int fd : fds) {
+        addGuildMembership(fd, guild_id);
+    }
+    return fds;
+}
+
+void SessionManager::removeGuildMembershipForUser(const std::string& user_id,
+                                                  const std::string& guild_id,
+                                                  const std::vector<std::string>& channel_ids) {
+    for (int fd : getFdsForUser(user_id)) {
+        removeGuildMembership(fd, guild_id);
+
+        const std::string& active = getSession(fd)->active_channel_id;
+        if (std::find(channel_ids.begin(), channel_ids.end(), active) != channel_ids.end()) {
+            clearActiveChannel(fd);
+        }
+    }
+}
+
 void SessionManager::addBlockedUser(int socket_fd, const std::string& blocked_user_id) {
     Session* session = getSession(socket_fd);
     if (!session) {

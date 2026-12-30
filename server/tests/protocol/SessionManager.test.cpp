@@ -90,6 +90,34 @@ TEST_CASE("SessionManager guild/channel helpers no-op on unknown fd") {
     REQUIRE_FALSE(manager.isMemberOfGuild(404, "g_1"));
 }
 
+TEST_CASE("SessionManager adds and removes a guild on every connection of one user") {
+    session::SessionManager manager;
+    manager.createSession(1).user_id = "u_1";
+    manager.createSession(2).user_id = "u_1";
+    manager.createSession(3).user_id = "u_2";
+
+    auto updated = manager.addGuildMembershipForUser("u_1", "g_1");
+    std::sort(updated.begin(), updated.end());
+    REQUIRE(updated == std::vector<int>{1, 2});
+    REQUIRE(manager.isMemberOfGuild(1, "g_1"));
+    REQUIRE(manager.isMemberOfGuild(2, "g_1"));
+    REQUIRE_FALSE(manager.isMemberOfGuild(3, "g_1"));
+    REQUIRE(manager.addGuildMembershipForUser("u_offline", "g_1").empty());
+
+    manager.addGuildMembership(3, "g_1");
+    manager.setActiveChannel(1, "c_1");
+    manager.setActiveChannel(2, "c_9"); // a channel of another guild
+    manager.setActiveChannel(3, "c_1");
+
+    manager.removeGuildMembershipForUser("u_1", "g_1", {"c_1"});
+    REQUIRE_FALSE(manager.isMemberOfGuild(1, "g_1"));
+    REQUIRE_FALSE(manager.isMemberOfGuild(2, "g_1"));
+    REQUIRE(manager.getSession(1)->active_channel_id.empty());
+    REQUIRE(manager.getSession(2)->active_channel_id == "c_9");
+    REQUIRE(manager.isMemberOfGuild(3, "g_1")); // another user
+    REQUIRE(manager.getSession(3)->active_channel_id == "c_1");
+}
+
 TEST_CASE("SessionManager getFdsInGuild returns every member fd") {
     session::SessionManager manager;
     manager.createSession(1);

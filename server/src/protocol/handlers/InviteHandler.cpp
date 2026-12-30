@@ -9,6 +9,7 @@
 #include "util/RateLimiter.hpp"
 
 #include <chrono>
+#include <utility>
 
 namespace protocol {
 
@@ -313,24 +314,11 @@ std::vector<Message> InviteHandler::handleJoinViaInvite(const Message& message, 
         return responses;
     }
 
-    session_manager_->addGuildMembership(fd, result.guild_id);
+    std::vector<int> user_fds =
+        session_manager_->addGuildMembershipForUser(session->user_id, result.guild_id);
     guild_manager_->setMemberRank(result.guild_id, session->user_id, result.role_rank.value_or(0));
 
-    nlohmann::json channels = nlohmann::json::array();
-    for (const auto& c : guild_manager_->listChannels(result.guild_id)) {
-        channels.push_back(
-            {{"channel_id", c.id}, {"name", c.name}, {"channel_type", guild::toString(c.type)}});
-    }
-
-    Message joined;
-    joined.type = "GUILD_JOINED";
-    joined.payload = nlohmann::json{{"type", "GUILD_JOINED"},
-                                    {"guild_id", target_guild->id},
-                                    {"name", target_guild->name},
-                                    {"owner_id", target_guild->owner_id},
-                                    {"visibility", guild::toString(target_guild->visibility)},
-                                    {"channels", channels}};
-    return {joined};
+    return {makeGuildJoined(*guild_manager_, *target_guild, std::move(user_fds))};
 }
 
 } // namespace protocol

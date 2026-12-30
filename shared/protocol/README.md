@@ -244,6 +244,8 @@ On success, the server creates the guild, adds the creator as a member at the ow
 }
 ```
 
+Only the requesting connection receives `GUILD_CREATED`. Every other connection currently identified as the creator (other tabs or devices) also becomes a member and receives `GUILD_JOINED` (see [JOIN_GUILD](#join_guild)) with an empty `channels` array, since a new guild has no channels yet.
+
 #### LIST_GUILDS
 
 Client to server:
@@ -298,6 +300,8 @@ On success:
 }
 ```
 
+Membership belongs to the user, not to one connection: every connection currently identified as the caller, including the requesting one, becomes a member and receives this `GUILD_JOINED` exactly once. No connection's active channel changes; each connection still sends its own `JOIN_CHANNEL` to receive a channel's messages.
+
 #### LEAVE_GUILD
 
 Client to server:
@@ -315,7 +319,7 @@ Validation:
 - the connection must be a member (`NOT_GUILD_MEMBER`)
 - the connection must not be the guild owner (`PROTOCOL_VIOLATION` — owners must use `DELETE_GUILD` instead)
 
-On success, the server removes the membership, clears the connection's active channel if it belonged to this guild, and broadcasts to every member who was in the guild **including the leaver**:
+On success, the server removes the membership from every connection currently identified as the caller, clears the active channel of each of those connections if it belonged to this guild, and broadcasts to every connection that was in the guild, **including all of the leaver's connections**:
 
 ```json
 {
@@ -324,6 +328,8 @@ On success, the server removes the membership, clears the connection's active ch
   "user_id": "u_2"
 }
 ```
+
+After it, none of the leaver's connections receives the guild's messages any more. A connection whose active channel was cleared this way gets no separate `CHANNEL_LEFT`.
 
 #### DELETE_GUILD
 
@@ -484,6 +490,8 @@ On success against an `open` or `private` guild, the response is `GUILD_JOINED` 
   "channels": [ { "channel_id": "c_1", "name": "general", "channel_type": "TEXT" } ]
 }
 ```
+
+As with `JOIN_GUILD`, every connection currently identified as the caller, including the requesting one, becomes a member and receives this `GUILD_JOINED` exactly once.
 
 On success against an `application` guild, the invite is still consumed (its `use_count` increments), but membership is **not** granted directly — a join request is created instead, and the response is `JOIN_REQUESTED` (the same shape `REQUEST_JOIN` returns, see [Join Requests](#join-requests)) rather than `GUILD_JOINED`. Every currently-connected officer-or-above member of the guild also receives `JOIN_REQUEST_RECEIVED`, exactly as if the requester had called `REQUEST_JOIN` directly.
 
@@ -1315,8 +1323,8 @@ Every other message type (`LIST_*`, `JOIN_GUILD`, `LEAVE_*`, `SET_MEMBER_ROLE`, 
 - Valid `CHAT_MESSAGE` responses are broadcast to all identified clients. `BROADCAST` never reaches a connection that hasn't completed `IDENTIFY` — an unauthenticated socket sees no lobby chat and no presence.
 - Non-chat responses are returned only to the originating client.
 - `PRESENCE_UPDATE` is also broadcast to all identified clients, but unlike `CHAT_MESSAGE` it isn't triggered by any client-sent message — it's emitted by the server's own connection-lifecycle handling (a successful `IDENTIFY`, or a detected disconnect) on a 0↔1 connection-count transition (see [PRESENCE_UPDATE](#presence_update)).
-- Guild/channel responses that need to reach more than one connection but not literally everyone (`MEMBER_LEFT`, `GUILD_DELETED`, `CHANNEL_CREATED`, `CHANNEL_DELETED`, `CHANNEL_MESSAGE`, `MEMBER_ROLE_UPDATED`, `GUILD_VISIBILITY_CHANGED`, `JOIN_REQUEST_RECEIVED`, and the approval-path copies of `GUILD_JOINED`/`JOIN_REQUEST_REJECTED`) use a third delivery mode, `TARGETED`: the handler computes the exact set of recipient connections (e.g. "current members of this guild," "connections with this channel active," or "every connection currently identified as this specific user_id") and the server delivers only to that set. This is distinct from `BROADCAST`, which always means every identified client. The Friends messages (`FRIEND_REQUEST_RECEIVED`, `FRIEND_ADDED`, and the copies of `FRIEND_REQUEST_REJECTED`/`FRIEND_REQUEST_CANCELED`/`FRIEND_REMOVED` delivered to the other party) all use the "every connection currently identified as this specific user_id" variant, not a guild-membership-based one, since friendship isn't guild-scoped. `DM_READ` uses the same variant, but targets the *caller's own* `user_id` (self-inclusive, every one of the caller's own sessions/devices) — never the DM peer's, since it's read-state sync across one person's sessions, not a read receipt the other party would see.
-- A single client action can trigger more than one outgoing message to different recipients with different payloads (`JOIN_VIA_INVITE`'s `application`-mode diversion, `REQUEST_JOIN`, `APPROVE_JOIN_REQUEST`, `REJECT_JOIN_REQUEST`, and every Friends action in the previous bullet) — the dispatcher returns a list of messages per incoming message, not just one, and each is delivered independently per its own `scope`.
+- Guild/channel responses that need to reach more than one connection but not literally everyone (`MEMBER_LEFT`, `GUILD_DELETED`, `CHANNEL_CREATED`, `CHANNEL_DELETED`, `CHANNEL_MESSAGE`, `MEMBER_ROLE_UPDATED`, `GUILD_VISIBILITY_CHANGED`, `JOIN_REQUEST_RECEIVED`, `GUILD_JOINED`, and the copy of `JOIN_REQUEST_REJECTED` delivered to the rejected user) use a third delivery mode, `TARGETED`: the handler computes the exact set of recipient connections (e.g. "current members of this guild," "connections with this channel active," or "every connection currently identified as this specific user_id") and the server delivers only to that set. This is distinct from `BROADCAST`, which always means every identified client. The Friends messages (`FRIEND_REQUEST_RECEIVED`, `FRIEND_ADDED`, and the copies of `FRIEND_REQUEST_REJECTED`/`FRIEND_REQUEST_CANCELED`/`FRIEND_REMOVED` delivered to the other party) all use the "every connection currently identified as this specific user_id" variant, not a guild-membership-based one, since friendship isn't guild-scoped. `GUILD_JOINED` uses it too: it reaches every connection of the user who became a member, except that after `CREATE_GUILD` the requesting connection receives `GUILD_CREATED` instead. `DM_READ` uses the same variant, but targets the *caller's own* `user_id` (self-inclusive, every one of the caller's own sessions/devices), never the DM peer's, since it's read-state sync across one person's sessions, not a read receipt the other party would see.
+- A single client action can trigger more than one outgoing message to different recipients with different payloads (`CREATE_GUILD`, `JOIN_VIA_INVITE`'s `application`-mode diversion, `REQUEST_JOIN`, `APPROVE_JOIN_REQUEST`, `REJECT_JOIN_REQUEST`, and every Friends action in the previous bullet): the dispatcher returns a list of messages per incoming message, not just one, and each is delivered independently per its own `scope`.
 
 ## Security and Limits
 

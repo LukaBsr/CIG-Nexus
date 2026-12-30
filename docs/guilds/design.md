@@ -33,6 +33,9 @@ below still describe the original design):
   gained `display_name`/`avatar_url`; `GUILD_LIST` entries gained
   `visibility` and `is_member`. See `shared/protocol/README.md` for the
   current shapes.
+- "Member" tracked per connection: `Session.guild_ids` is still stored per
+  connection, but joining, creating or leaving a guild updates every
+  connection of the user (2026-12-30, #145).
 
 ## Terminology
 

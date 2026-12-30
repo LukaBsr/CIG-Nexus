@@ -52,7 +52,8 @@ TEST_CASE("GuildHandler CREATE_GUILD creates and auto-joins the creator") {
     f.identify(1, "alice");
 
     const auto response =
-        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "My Guild"}}), 1);
+        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "My Guild"}}), 1)
+            .front();
 
     REQUIRE(response.type == "GUILD_CREATED");
     REQUIRE(response.payload["name"] == "My Guild");
@@ -68,7 +69,7 @@ TEST_CASE("GuildHandler CREATE_GUILD requires identification") {
     Fixture f;
 
     const auto response =
-        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "X"}}), 1);
+        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "X"}}), 1).front();
 
     REQUIRE(response.type == "ERROR");
     REQUIRE(response.payload["code"] == "NOT_IDENTIFIED");
@@ -78,11 +79,14 @@ TEST_CASE("GuildHandler CREATE_GUILD rejects empty and oversized names") {
     Fixture f;
     f.identify(1, "alice");
 
-    const auto empty = f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", ""}}), 1);
+    const auto empty =
+        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", ""}}), 1).front();
     REQUIRE(empty.payload["code"] == "MALFORMED_MESSAGE");
 
-    const auto oversized = f.handler.handleCreateGuild(
-        make_message("CREATE_GUILD", {{"name", std::string(65, 'x')}}), 1);
+    const auto oversized =
+        f.handler
+            .handleCreateGuild(make_message("CREATE_GUILD", {{"name", std::string(65, 'x')}}), 1)
+            .front();
     REQUIRE(oversized.payload["code"] == "MALFORMED_MESSAGE");
 }
 
@@ -92,12 +96,15 @@ TEST_CASE(
     f.identify(1, "alice");
 
     const auto default_response =
-        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "Guild A"}}), 1);
+        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "Guild A"}}), 1).front();
     REQUIRE(default_response.payload["visibility"] == "open");
 
     f.identify(2, "bob");
-    const auto private_response = f.handler.handleCreateGuild(
-        make_message("CREATE_GUILD", {{"name", "Guild B"}, {"visibility", "private"}}), 2);
+    const auto private_response =
+        f.handler
+            .handleCreateGuild(
+                make_message("CREATE_GUILD", {{"name", "Guild B"}, {"visibility", "private"}}), 2)
+            .front();
     REQUIRE(private_response.payload["visibility"] == "private");
 }
 
@@ -105,8 +112,11 @@ TEST_CASE("GuildHandler CREATE_GUILD rejects an invalid visibility") {
     Fixture f;
     f.identify(1, "alice");
 
-    const auto response = f.handler.handleCreateGuild(
-        make_message("CREATE_GUILD", {{"name", "My Guild"}, {"visibility", "secret"}}), 1);
+    const auto response =
+        f.handler
+            .handleCreateGuild(
+                make_message("CREATE_GUILD", {{"name", "My Guild"}, {"visibility", "secret"}}), 1)
+            .front();
 
     REQUIRE(response.payload["code"] == "MALFORMED_MESSAGE");
 }
@@ -119,7 +129,8 @@ TEST_CASE(
     f.api.fail_create_guild = true;
 
     const auto response =
-        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "My Guild"}}), 1);
+        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "My Guild"}}), 1)
+            .front();
 
     REQUIRE(response.type == "ERROR");
     REQUIRE(response.payload["code"] == "INTERNAL_ERROR");
@@ -720,14 +731,18 @@ TEST_CASE("GuildHandler CREATE_GUILD returns RATE_LIMITED after the hourly cap, 
     f.identify(1, "alice");
 
     for (int i = 0; i < 10; ++i) {
-        const auto response = f.handler.handleCreateGuild(
-            make_message("CREATE_GUILD", {{"name", "Guild " + std::to_string(i)}}), 1);
+        const auto response =
+            f.handler
+                .handleCreateGuild(
+                    make_message("CREATE_GUILD", {{"name", "Guild " + std::to_string(i)}}), 1)
+                .front();
         REQUIRE(response.type == "GUILD_CREATED");
     }
     REQUIRE(f.api.create_guild_call_count == 10);
 
     const auto limited =
-        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "One Too Many"}}), 1);
+        f.handler.handleCreateGuild(make_message("CREATE_GUILD", {{"name", "One Too Many"}}), 1)
+            .front();
 
     REQUIRE(limited.type == "ERROR");
     REQUIRE(limited.payload["code"] == "RATE_LIMITED");

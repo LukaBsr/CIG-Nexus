@@ -3,6 +3,8 @@
 
 #include "protocol/Message.hpp"
 
+#include <vector>
+
 namespace session {
 class SessionManager;
 struct Session;
@@ -36,7 +38,7 @@ class GuildHandler {
     void setInternalApiClient(http::InternalApiClient* internal_api_client);
     void setRateLimiter(util::RateLimiter* rate_limiter);
 
-    Message handleCreateGuild(const Message& message, int fd) const;
+    std::vector<Message> handleCreateGuild(const Message& message, int fd) const;
     Message handleListGuilds(const Message& message, int fd) const;
     Message handleJoinGuild(const Message& message, int fd) const;
     Message handleLeaveGuild(const Message& message, int fd) const;

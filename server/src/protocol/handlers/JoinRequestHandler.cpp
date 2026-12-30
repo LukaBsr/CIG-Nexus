@@ -222,10 +222,8 @@ std::vector<Message> JoinRequestHandler::handleApproveJoinRequest(const Message&
     }
 
     guild_manager_->setMemberRank(guild_id, target_user_id, *role_rank);
-    const std::vector<int> target_fds = session_manager_->getFdsForUser(target_user_id);
-    for (int target_fd : target_fds) {
-        session_manager_->addGuildMembership(target_fd, guild_id);
-    }
+    const std::vector<int> target_fds =
+        session_manager_->addGuildMembershipForUser(target_user_id, guild_id);
 
     Message approved;
     approved.type = "JOIN_REQUEST_APPROVED";
@@ -234,24 +232,7 @@ std::vector<Message> JoinRequestHandler::handleApproveJoinRequest(const Message&
 
     std::vector<Message> responses{approved};
     if (!target_fds.empty()) {
-        nlohmann::json channels = nlohmann::json::array();
-        for (const auto& c : guild_manager_->listChannels(guild_id)) {
-            channels.push_back({{"channel_id", c.id},
-                                {"name", c.name},
-                                {"channel_type", guild::toString(c.type)}});
-        }
-
-        Message joined;
-        joined.type = "GUILD_JOINED";
-        joined.scope = Scope::TARGETED;
-        joined.target_fds = target_fds;
-        joined.payload = nlohmann::json{{"type", "GUILD_JOINED"},
-                                        {"guild_id", target_guild->id},
-                                        {"name", target_guild->name},
-                                        {"owner_id", target_guild->owner_id},
-                                        {"visibility", guild::toString(target_guild->visibility)},
-                                        {"channels", channels}};
-        responses.push_back(joined);
+        responses.push_back(makeGuildJoined(*guild_manager_, *target_guild, target_fds));
     }
     return responses;
 }
