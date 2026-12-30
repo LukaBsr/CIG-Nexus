@@ -16,7 +16,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@v7
 
       # libssl-dev/libcurl4-openssl-dev: required by CMakeLists.txt's
@@ -24,7 +25,8 @@ jobs:
       # verification + the internal-API HTTP client). Matches
       # server/Dockerfile's build-stage package list exactly, rather than
       # relying on whatever happens to be preinstalled on the runner image.
-      - name: Install build tools
+      - &install-build-tools
+        name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y cmake g++ libssl-dev libcurl4-openssl-dev
 
       # Pinned (not apt's clang-format) so formatting results don't shift when
@@ -50,3 +52,28 @@ jobs:
         run: |
           find server/include server/src server/tests -type f \( -name '*.hpp' -o -name '*.cpp' \) -print0 \
             | xargs -0 clang-format --dry-run --Werror
+
+  # The same suite, built with ThreadSanitizer. Its own job and build
+  # directory: instrumented objects must not mix with a normal build. TSan
+  # reports every data race it sees, lets the run finish, then exits 66, so a
+  # single warning fails the step. Same commands as CLAUDE.md.
+  thread-sanitizer:
+    runs-on: ubuntu-latest
+
+    steps:
+      - *checkout
+      - *install-build-tools
+
+      - name: Configure
+        run: >-
+          cmake -S server -B server/build/tsan
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_FLAGS="-fsanitize=thread"
+
+      - name: Build
+        run: cmake --build server/build/tsan --target cig-nexus-tests --parallel "$(nproc)"
+
+      # Run directly rather than through ctest, which prints a race report only
+      # when asked for output on failure.
+      - name: Test
+        run: ./server/build/tsan/tests/cig-nexus-tests

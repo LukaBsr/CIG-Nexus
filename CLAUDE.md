@@ -45,8 +45,9 @@ ctest                                     # or ./tests/cig-nexus-tests
 `BUILD_TESTS` defaults to `ON`; pass `-DBUILD_TESTS=OFF` to build the app
 only (the Dockerfile does).
 
-Running the tests under ThreadSanitizer (from `server/`, in its own build
-directory; the instrumented objects must not mix with a normal build):
+Running the tests under ThreadSanitizer, as the `thread-sanitizer` CI job does
+(from `server/`, in its own build directory; the instrumented objects must not
+mix with a normal build):
 
 ```bash
 cmake -S . -B build/tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=thread"
