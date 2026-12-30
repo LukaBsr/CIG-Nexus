@@ -9,7 +9,9 @@
 #include "session/SessionManager.hpp"
 #include "util/RateLimiter.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <utility>
 
 namespace protocol {
 
@@ -29,60 +31,60 @@ void GuildHandler::setRateLimiter(util::RateLimiter* rate_limiter) {
     rate_limiter_ = rate_limiter;
 }
 
-Message GuildHandler::handleCreateGuild(const Message& message, int fd) const {
+std::vector<Message> GuildHandler::handleCreateGuild(const Message& message, int fd) const {
     if (message.type != "CREATE_GUILD") {
-        return makeError("PROTOCOL_VIOLATION", "Expected CREATE_GUILD message");
+        return {makeError("PROTOCOL_VIOLATION", "Expected CREATE_GUILD message")};
     }
 
     if (!message.payload.is_object()) {
-        return makeError("MALFORMED_MESSAGE", "CREATE_GUILD payload must be an object");
+        return {makeError("MALFORMED_MESSAGE", "CREATE_GUILD payload must be an object")};
     }
 
     const session::Session* session = requireIdentified(session_manager_, fd);
     if (!session) {
-        return makeError("NOT_IDENTIFIED", "Client must IDENTIFY before creating a guild");
+        return {makeError("NOT_IDENTIFIED", "Client must IDENTIFY before creating a guild")};
     }
 
     if (!message.payload.contains("name")) {
-        return makeError("MALFORMED_MESSAGE", "CREATE_GUILD missing required field: name");
+        return {makeError("MALFORMED_MESSAGE", "CREATE_GUILD missing required field: name")};
     }
 
     if (!message.payload["name"].is_string()) {
-        return makeError("MALFORMED_MESSAGE", "CREATE_GUILD name must be a string");
+        return {makeError("MALFORMED_MESSAGE", "CREATE_GUILD name must be a string")};
     }
 
     const std::string name = message.payload["name"].get<std::string>();
     if (name.empty()) {
-        return makeError("MALFORMED_MESSAGE", "CREATE_GUILD name must not be empty");
+        return {makeError("MALFORMED_MESSAGE", "CREATE_GUILD name must not be empty")};
     }
 
     if (name.length() > 64) {
-        return makeError("MALFORMED_MESSAGE", "CREATE_GUILD name must be <= 64 characters");
+        return {makeError("MALFORMED_MESSAGE", "CREATE_GUILD name must be <= 64 characters")};
     }
 
     // docs/guilds/social-presence-design.md §1.7: optional, defaults to 'open'.
     guild::GuildVisibility visibility = guild::GuildVisibility::OPEN;
     if (message.payload.contains("visibility") && !message.payload["visibility"].is_null()) {
         if (!message.payload["visibility"].is_string()) {
-            return makeError("MALFORMED_MESSAGE", "CREATE_GUILD visibility must be a string");
+            return {makeError("MALFORMED_MESSAGE", "CREATE_GUILD visibility must be a string")};
         }
         const auto parsed =
             guild::guildVisibilityFromString(message.payload["visibility"].get<std::string>());
         if (!parsed) {
-            return makeError("MALFORMED_MESSAGE",
-                             "CREATE_GUILD visibility must be open, application, or private");
+            return {makeError("MALFORMED_MESSAGE",
+                              "CREATE_GUILD visibility must be open, application, or private")};
         }
         visibility = *parsed;
     }
 
     if (!guild_manager_ || !internal_api_client_) {
-        return makeError("INTERNAL_ERROR", "Guild context unavailable");
+        return {makeError("INTERNAL_ERROR", "Guild context unavailable")};
     }
 
     // shared/protocol/README.md's Rate Limits table: 10 / hour.
     if (rate_limiter_ &&
         !rate_limiter_->allow("create-guild", session->user_id, std::chrono::hours(1), 10)) {
-        return makeError("RATE_LIMITED", "Too many guilds created, please try again later");
+        return {makeError("RATE_LIMITED", "Too many guilds created, please try again later")};
     }
 
     // Write-through: persist first (design doc §8.1), only touch the local
@@ -92,27 +94,34 @@ Message GuildHandler::handleCreateGuild(const Message& message, int fd) const {
     const std::optional<http::WireGuild> created =
         internal_api_client_->createGuild(name, session->user_id, guild::toString(visibility));
     if (!created) {
-        return makeError("INTERNAL_ERROR", "Failed to persist new guild");
+        return {makeError("INTERNAL_ERROR", "Failed to persist new guild")};
     }
 
     const auto created_visibility = guild::guildVisibilityFromString(created->visibility);
     guild::Guild& new_guild =
         guild_manager_->upsertGuild(created->guild_id, created->name, created->owner_id,
                                     created_visibility.value_or(visibility));
-    session_manager_->addGuildMembership(fd, new_guild.id);
+    std::vector<int> other_fds =
+        session_manager_->addGuildMembershipForUser(session->user_id, new_guild.id);
+    other_fds.erase(std::remove(other_fds.begin(), other_fds.end(), fd), other_fds.end());
     // Maintained by construction, not by trusting a role_rank the internal
     // API would otherwise have to echo back (docs/guilds/social-presence-design.md
     // §2.2): CREATE_GUILD always creates the owner's row at kOwnerRank.
     guild_manager_->setMemberRank(new_guild.id, new_guild.owner_id, guild::kOwnerRank);
 
-    Message response;
-    response.type = "GUILD_CREATED";
-    response.payload = nlohmann::json{{"type", "GUILD_CREATED"},
-                                      {"guild_id", new_guild.id},
-                                      {"name", new_guild.name},
-                                      {"owner_id", new_guild.owner_id},
-                                      {"visibility", guild::toString(new_guild.visibility)}};
-    return response;
+    Message created_reply;
+    created_reply.type = "GUILD_CREATED";
+    created_reply.payload = nlohmann::json{{"type", "GUILD_CREATED"},
+                                           {"guild_id", new_guild.id},
+                                           {"name", new_guild.name},
+                                           {"owner_id", new_guild.owner_id},
+                                           {"visibility", guild::toString(new_guild.visibility)}};
+
+    std::vector<Message> responses{created_reply};
+    if (!other_fds.empty()) {
+        responses.push_back(makeGuildJoined(*guild_manager_, new_guild, other_fds));
+    }
+    return responses;
 }
 
 Message GuildHandler::handleListGuilds(const Message& message, int fd) const {
@@ -218,24 +227,11 @@ Message GuildHandler::handleJoinGuild(const Message& message, int fd) const {
         return makeError("INTERNAL_ERROR", "Failed to persist guild membership");
     }
 
-    session_manager_->addGuildMembership(fd, guild_id);
+    std::vector<int> user_fds =
+        session_manager_->addGuildMembershipForUser(session->user_id, guild_id);
     guild_manager_->setMemberRank(guild_id, session->user_id, *resulting_rank);
 
-    nlohmann::json channels = nlohmann::json::array();
-    for (const auto& c : guild_manager_->listChannels(guild_id)) {
-        channels.push_back(
-            {{"channel_id", c.id}, {"name", c.name}, {"channel_type", guild::toString(c.type)}});
-    }
-
-    Message response;
-    response.type = "GUILD_JOINED";
-    response.payload = nlohmann::json{{"type", "GUILD_JOINED"},
-                                      {"guild_id", target_guild->id},
-                                      {"name", target_guild->name},
-                                      {"owner_id", target_guild->owner_id},
-                                      {"visibility", guild::toString(target_guild->visibility)},
-                                      {"channels", channels}};
-    return response;
+    return makeGuildJoined(*guild_manager_, *target_guild, std::move(user_fds));
 }
 
 Message GuildHandler::handleLeaveGuild(const Message& message, int fd) const {
@@ -278,20 +274,18 @@ Message GuildHandler::handleLeaveGuild(const Message& message, int fd) const {
         return makeError("INTERNAL_ERROR", "Failed to remove guild membership");
     }
 
-    // Snapshot before mutating membership so the leaver is included in the
-    // notification, mirroring how CHAT_MESSAGE's BROADCAST already includes
-    // the sender today.
+    // Snapshot before mutating membership so all of the leaver's connections
+    // are included in the notification, mirroring how CHAT_MESSAGE's
+    // BROADCAST already includes the sender today.
     const std::vector<int> target_fds = session_manager_->getFdsInGuild(guild_id);
     const std::string user_id = session->user_id;
 
-    const guild::Channel* active_channel =
-        session->active_channel_id.empty() ? nullptr
-                                           : guild_manager_->getChannel(session->active_channel_id);
-    if (active_channel && active_channel->guild_id == guild_id) {
-        session_manager_->clearActiveChannel(fd);
+    std::vector<std::string> channel_ids;
+    for (const auto& c : guild_manager_->listChannels(guild_id)) {
+        channel_ids.push_back(c.id);
     }
 
-    session_manager_->removeGuildMembership(fd, guild_id);
+    session_manager_->removeGuildMembershipForUser(user_id, guild_id, channel_ids);
     guild_manager_->removeMember(guild_id, user_id);
 
     Message response;

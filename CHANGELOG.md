@@ -3,6 +3,7 @@
 ## Unreleased
 
 **Fixes**
+- Joining, creating or leaving a guild now applies to all of the user's open tabs and devices, not only the one that sent the request. After `JOIN_GUILD`, `JOIN_VIA_INVITE` or `CREATE_GUILD`, the other connections were refused as non-members until they reconnected; they now become members at once and receive `GUILD_JOINED`. After `LEAVE_GUILD`, they still counted as members and kept receiving and sending the guild's channel messages; they are now removed from the guild and its channels and receive `MEMBER_LEFT`. No new message type (#145)
 - The C++ server no longer exits when `accept()` fails for a transient reason. An aborted or interrupted connection attempt (`ECONNABORTED`, `EINTR`, `EPROTO`) is skipped silently; running out of file descriptors or kernel memory (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`) logs at most one line per second, keeps serving every existing connection, and accepts the waiting client once resources are free. Only an error that means the listening socket itself is broken still stops the server (#120)
 - The C++ server no longer exits when a TCP client sends a zero or larger-than-1-MiB length prefix. Only that connection is closed (same cleanup as a disconnect) and every other user stays connected. Port 4242 is published in `docker-compose.yml`, so any direct TCP client could previously stop the server with four bytes (#117)
 - `BROADCAST` (lobby chat and `PRESENCE_UPDATE`) now reaches identified connections only; previously a socket that never completed `IDENTIFY` still received them (#30)

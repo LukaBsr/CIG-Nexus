@@ -8,8 +8,8 @@ void Server::registerRoutes() {
     // wrap their handler's single Message in a one-element vector — the
     // dispatcher contract is std::vector<Message>, but only the handlers
     // that actually need to notify two different recipients with two
-    // different payloads (JOIN_VIA_INVITE's application-mode diversion,
-    // REQUEST_JOIN, APPROVE_JOIN_REQUEST, REJECT_JOIN_REQUEST) return the
+    // different payloads (CREATE_GUILD, JOIN_VIA_INVITE's application-mode
+    // diversion, REQUEST_JOIN, APPROVE_JOIN_REQUEST, REJECT_JOIN_REQUEST) return the
     // vector directly instead of wrapping.
     dispatcher_.registerHandler("HELLO", [this](const protocol::Message& msg, int /*fd*/) {
         return std::vector<protocol::Message>{hello_handler_.handle(msg)};
@@ -24,7 +24,7 @@ void Server::registerRoutes() {
     });
 
     dispatcher_.registerHandler("CREATE_GUILD", [this](const protocol::Message& msg, int fd) {
-        return std::vector<protocol::Message>{guild_handler_.handleCreateGuild(msg, fd)};
+        return guild_handler_.handleCreateGuild(msg, fd);
     });
 
     dispatcher_.registerHandler("LIST_GUILDS", [this](const protocol::Message& msg, int fd) {

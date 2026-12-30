@@ -444,7 +444,7 @@ sees the disconnect before A completes.
 | Event during the call | Effect |
 |---|---|
 | Session revoked | The connection is closed by the revocation sweep, then §5.1. A write already accepted still takes effect, as it does today when the revocation comes just after it |
-| Client reconnected | The new connection is a different `ConnectionId`. It does not get the reply. For `JOIN_GUILD` and `JOIN_VIA_INVITE` the new session's `guild_ids` is not updated, the same limitation other tabs have today. For `JOIN_GUILD` that is a bug with its own fix (§13, decision 7) |
+| Client reconnected | The new connection is a different `ConnectionId`. It does not get the reply. For `JOIN_GUILD` and `JOIN_VIA_INVITE` the new session's `guild_ids` is updated and it receives `GUILD_JOINED`, because both apply to every connection of the user since #145 (§13, decision 7) |
 | Second `IDENTIFY` on the same connection | Not possible: it waits behind the request (§4.1) |
 | Role change, guild deleted, block, friend removal | Not possible for conflicting requests: they wait for the key (§4.2). `DM_SEND` re-checks |
 | Members or officers joined or left the server | `finish()` computes recipients when it runs, so the current ones are notified |
@@ -966,6 +966,9 @@ repository owner. "Issue to be opened" marks work tracked outside #113.
    **Decision:** no, it is a bug. `JOIN_GUILD` must update all of the user's
    connections, as `APPROVE_JOIN_REQUEST` does. Separate PR, issue to be
    opened.
+   **Done (2026-12-30, #145)**, also for `JOIN_VIA_INVITE`, `CREATE_GUILD`
+   and `LEAVE_GUILD`. The "Others notified" column of §1.2 describes `main`
+   at `b8cd946`: these four now also notify the caller's other connections.
 8. **How are the values 4 threads, 1024 calls and 5 s checked?** (§7.1, §7.2, §6.3)
    **Decision:** PR 6 logs the wait time and the call duration.
 9. **Are `BLOCK_USER`, `UNBLOCK_USER` and `REMOVE_FRIEND` rate limited?** (§4.2)
