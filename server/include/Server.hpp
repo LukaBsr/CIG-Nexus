@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -102,6 +103,9 @@ class Server {
     // bound_port(), which on its own is not synchronized with start(). Same
     // thread safety as above.
     bool startupCompleteForTesting() const;
+    // Every message type registerRoutes() gave a handler, so a test can check
+    // that a per-type table (protocol::requestKeys()) misses none.
+    std::vector<std::string> routedTypesForTesting() const;
 
     // Runs the event loop on the calling thread until stop().
     void start();

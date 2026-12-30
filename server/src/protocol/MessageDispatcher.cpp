@@ -42,6 +42,15 @@ std::vector<Message> MessageDispatcher::dispatch(const Message& message, int fd)
     return responses;
 }
 
+std::vector<std::string> MessageDispatcher::registeredTypes() const {
+    std::vector<std::string> types;
+    types.reserve(handlers_.size());
+    for (const auto& [type, handler] : handlers_) {
+        types.push_back(type);
+    }
+    return types;
+}
+
 // Runs both halves here, on the loop thread, which blocks it exactly as a
 // handler calling the client itself does. PR 6 of
 // docs/architecture/internal-api-executor-design.md §11 replaces this with the
