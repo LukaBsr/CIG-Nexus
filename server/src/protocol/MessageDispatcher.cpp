@@ -64,7 +64,8 @@ std::vector<Message> MessageDispatcher::runCall(InternalCall& call, const std::s
         call.run(*internal_api_client_);
         return call.finish(requester);
     } catch (const std::exception& e) {
-        std::cerr << "Internal call error (" << request_type << ", fd=" << fd << "): " << e.what()
+        std::cerr << "Internal call error (" << request_type << ", fd=" << fd
+                  << "): " << util::sanitizeForLog(e.what(), util::kMaxLoggedErrorBytes)
                   << std::endl;
         return {make_error_message("INTERNAL_ERROR", "Failed to process the request")};
     }
