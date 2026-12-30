@@ -34,6 +34,7 @@ void SessionHydrationWorker::stop() {
     {
         std::lock_guard<std::mutex> lock(input_mutex_);
         stop_requested_ = true;
+        input_queue_.clear();
     }
     input_cv_.notify_one();
     if (worker_thread_.joinable()) {
@@ -57,15 +58,18 @@ std::vector<SessionHydrationResult> SessionHydrationWorker::drainResults() {
     return results;
 }
 
+bool SessionHydrationWorker::waitForRetry(std::chrono::milliseconds delay) {
+    std::unique_lock<std::mutex> lock(input_mutex_);
+    return !input_cv_.wait_for(lock, delay, [this] { return stop_requested_; });
+}
+
 void SessionHydrationWorker::run() {
     while (true) {
         SessionHydrationJob job;
         {
             std::unique_lock<std::mutex> lock(input_mutex_);
             input_cv_.wait(lock, [this] { return stop_requested_ || !input_queue_.empty(); });
-            if (input_queue_.empty()) {
-                // Only reachable with stop_requested_ true (the wait
-                // predicate) and nothing left to drain.
+            if (stop_requested_) {
                 return;
             }
             job = std::move(input_queue_.front());
@@ -76,7 +80,9 @@ void SessionHydrationWorker::run() {
         if (client_) {
             context = client_->fetchSessionContext(job.user_id);
             for (size_t attempt = 0; !context && attempt < retry_delays_.size(); ++attempt) {
-                std::this_thread::sleep_for(retry_delays_[attempt]);
+                if (!waitForRetry(retry_delays_[attempt])) {
+                    return;
+                }
                 context = client_->fetchSessionContext(job.user_id);
             }
         }

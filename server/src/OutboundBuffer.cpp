@@ -105,6 +105,12 @@ void OutboundBuffer::consume(std::size_t sent) {
     }
 }
 
+void OutboundBuffer::clear() {
+    frames_.clear();
+    front_offset_ = 0;
+    queued_bytes_ = 0;
+}
+
 std::size_t OutboundBuffer::queuedBytes() const {
     return queued_bytes_;
 }

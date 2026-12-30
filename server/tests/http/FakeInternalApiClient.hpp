@@ -3,6 +3,7 @@
 
 #include "http/InternalApiClient.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -16,7 +17,7 @@ namespace test_helpers {
 // by GuildHandler/ChannelHandler-level tests so they can inject a working
 // InternalApiClient without a real Next.js/Postgres running.
 // CurlInternalApiClient has its own dedicated tests against a real HTTP
-// server (tests/http/CurlInternalApiClient.test.cpp) — this fake exists so
+// server (tests/http/CurlInternalApiClient.test.cpp); this fake exists so
 // handler tests stay focused on handler logic (validation, authorization,
 // cache/session updates), not HTTP mechanics.
 class FakeInternalApiClient : public http::InternalApiClient {
@@ -279,7 +280,7 @@ class FakeInternalApiClient : public http::InternalApiClient {
 
     // B1: combines the three calls above into one, mirroring the same
     // fail_*/*_to_return fields rather than introducing a fourth,
-    // parallel set of test knobs — a test configuring
+    // parallel set of test knobs; a test configuring
     // fail_fetch_user_profile/blocks_to_return/friends_to_return already
     // controls this call's behavior too.
     std::optional<http::WireSessionContext>
@@ -353,7 +354,7 @@ class FakeInternalApiClient : public http::InternalApiClient {
     bool fail_fetch_unread_counts = false;
     http::Catalog catalog_to_return;
     std::vector<http::WireMessage> created_messages;
-    // Set by the most recent createMessage() call — lets a test assert
+    // Set by the most recent createMessage() call: lets a test assert
     // whether a persisted message was scoped to a DM peer.
     std::optional<std::string> last_created_dm_peer_id;
     http::HistoryPage history_page_to_return;
@@ -363,7 +364,7 @@ class FakeInternalApiClient : public http::InternalApiClient {
     std::vector<http::WireMember> guild_members_to_return;
     std::string set_member_role_label_to_return = "Officer";
     // If unset, createMembership echoes back whatever role_rank it was
-    // called with — override to simulate the idempotent-rejoin case where
+    // called with; override to simulate the idempotent-rejoin case where
     // Postgres already had a different rank for this row.
     std::optional<int> create_membership_returns_rank;
     std::string create_invite_returns_code; // empty = auto-generate a fake one
@@ -387,7 +388,7 @@ class FakeInternalApiClient : public http::InternalApiClient {
     http::MarkDmReadResult mark_dm_read_returns;
     std::vector<http::WireUnreadCount> unread_counts_to_return;
 
-    // Call counters — used by rate-limiting tests to assert the internal
+    // Call counters, used by rate-limiting tests to assert the internal
     // API is never reached once a caller is limited, not just that the
     // response is RATE_LIMITED.
     int create_guild_call_count = 0;
@@ -400,7 +401,8 @@ class FakeInternalApiClient : public http::InternalApiClient {
     int remove_friend_call_count = 0;
     int block_user_call_count = 0;
     int unblock_user_call_count = 0;
-    int fetch_session_context_call_count = 0;
+    // Atomic: written on the hydration worker's thread.
+    std::atomic<int> fetch_session_context_call_count{0};
     int mark_dm_read_call_count = 0;
 
   private:
