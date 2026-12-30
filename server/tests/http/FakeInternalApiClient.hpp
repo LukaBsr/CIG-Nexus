@@ -3,6 +3,7 @@
 
 #include "http/InternalApiClient.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -390,7 +391,8 @@ class FakeInternalApiClient : public http::InternalApiClient {
     int send_friend_request_call_count = 0;
     int add_friend_by_code_call_count = 0;
     int regenerate_friend_code_call_count = 0;
-    int fetch_session_context_call_count = 0;
+    // Atomic: written on the hydration worker's thread.
+    std::atomic<int> fetch_session_context_call_count{0};
     int mark_dm_read_call_count = 0;
 
   private:

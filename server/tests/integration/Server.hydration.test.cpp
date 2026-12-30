@@ -4,6 +4,7 @@
 
 #include "../auth/TestJwtHelper.hpp"
 #include "../http/FakeInternalApiClient.hpp"
+#include "LoopTestSupport.hpp"
 #include "ServerTestSupport.hpp"
 
 #include <arpa/inet.h>
@@ -16,6 +17,8 @@
 #include <unistd.h>
 
 using namespace server_test_support;
+using loop_test_support::kHello;
+using loop_test_support::RunningServer;
 
 // ----------------------------------------------------------------------------
 // IDENTIFY hardening (B2): the post-IDENTIFY blocks/friends/profile load now
@@ -262,4 +265,45 @@ TEST_CASE("Server sends SESSION_CONTEXT_UNAVAILABLE and disconnects once hydrati
     ::close(fd);
     server.stop();
     t.join();
+}
+
+// ----------------------------------------------------------------------------
+// docs/architecture/internal-api-executor-design.md §7.4: a hydration job
+// between two attempts must not hold up the shutdown, or Docker kills the
+// server before it is done.
+// ----------------------------------------------------------------------------
+
+TEST_CASE("Server stops promptly while a hydration job waits for its next retry") {
+    test_helpers::TestRsaKeyPair keys;
+    Server server(0);
+    server.configureAuth(keys.publicKeyPem(), test_helpers::kTestIssuer);
+    server.setHydrationRetryDelaysForTesting({std::chrono::seconds(10)});
+    auto api = std::make_unique<test_helpers::FakeInternalApiClient>();
+    api->fail_fetch_user_profile = true; // fetchSessionContext never succeeds
+    const test_helpers::FakeInternalApiClient* api_ptr = api.get();
+    server.setInternalApiClient(std::move(api));
+    RunningServer running(server);
+
+    const int fd = tcp_connect(server.bound_port());
+    REQUIRE(fd >= 0);
+    send_framed(fd, kHello);
+    REQUIRE(!recv_frame_raw(fd).empty()); // WELCOME
+    send_framed(fd, R"({"type":"IDENTIFY","session_token":")" +
+                        make_session_token(keys.key, "u_alice", "alice") + R"("})");
+    REQUIRE(!recv_frame_raw(fd).empty()); // IDENTIFIED
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (api_ptr->fetch_session_context_call_count == 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(api_ptr->fetch_session_context_call_count == 1);
+
+    const auto before = std::chrono::steady_clock::now();
+    running.stopAndJoin();
+    const auto elapsed = std::chrono::steady_clock::now() - before;
+
+    CHECK(elapsed < std::chrono::seconds(2));
+    CHECK(api_ptr->fetch_session_context_call_count == 1);
+    CHECK(recv_frame_raw(fd).empty()); // closed, without SESSION_CONTEXT_UNAVAILABLE
+    ::close(fd);
 }

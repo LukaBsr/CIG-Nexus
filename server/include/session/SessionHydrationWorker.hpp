@@ -86,9 +86,12 @@ class SessionHydrationWorker {
     // is a no-op.
     void start();
 
-    // Signals the worker to finish draining whatever is already queued,
-    // then joins the thread. Safe to call whether or not start() was ever
-    // called, and safe to call more than once.
+    // Drops the jobs not started, gives up the retries of the running one
+    // (waking it if it is waiting for the next), then joins the thread. Takes
+    // at most the attempt in progress, so up to one HTTP timeout (5s). An
+    // abandoned job produces no result: its retry budget is not exhausted,
+    // and every connection is about to be closed anyway. Safe to call whether
+    // or not start() was ever called, and safe to call more than once.
     void stop();
 
     // Thread-safe. In practice only ever called from the main loop thread.
@@ -101,6 +104,8 @@ class SessionHydrationWorker {
 
   private:
     void run();
+    // Waits before a retry. Returns false, at once, if stop() was called.
+    bool waitForRetry(std::chrono::milliseconds delay);
 
     http::InternalApiClient* client_;
     std::vector<std::chrono::milliseconds> retry_delays_;
@@ -109,7 +114,7 @@ class SessionHydrationWorker {
     bool running_ = false;
 
     std::mutex input_mutex_;
-    std::condition_variable input_cv_;
+    std::condition_variable input_cv_; // a new job, or stop_requested_
     std::deque<SessionHydrationJob> input_queue_;
     bool stop_requested_ = false;
 
