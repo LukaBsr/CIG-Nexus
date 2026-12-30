@@ -32,6 +32,11 @@ the plan. Not built, or built differently:
   in the original design at all; §3.7 documents it as built, not as a
   retrofit onto an earlier plan. The web client half followed in a
   separate PR — see §3.7's "Web client" subsection.
+- **2026-12-30 update** (#142): §3.3's live block check now fails closed. If
+  the peer's block list cannot be read, `DM_SEND` answers `INTERNAL_ERROR`
+  and the DM is neither delivered nor persisted. The live check also covers
+  a peer who is online but whose block list is still loading after
+  `IDENTIFY`, not only a disconnected one.
 
 ## Scope
 

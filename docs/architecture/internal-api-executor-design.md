@@ -118,11 +118,12 @@ a `TARGETED` message to connections other than the caller's.
 | Site | Method | Called when | On failure |
 |---|---|---|---|
 | `DMHandler.cpp:72` | `fetchGuildIdsForUser` | the peer is offline and not a friend | treated as "no shared guild": `DM_NOT_PERMITTED` |
-| `DMHandler.cpp:87` | `fetchBlocks` | the peer is offline | treated as "not blocked": the DM is sent. Changes to a refusal before PR 7 (§13, decision 3) |
+| `DMHandler.cpp:87` | `fetchBlocks` | the peer is offline, or online with its block list still loading | refused with `INTERNAL_ERROR` since #142 (§13, decision 3). Before, the DM was sent |
 
 When both checks pass, the handler increments `message_counter_`, queues
 the message on `MessagePersistenceWorker` and returns a `TARGETED`
-`DM_MESSAGE`. A DM to an online peer makes no internal call.
+`DM_MESSAGE`. A DM to an online peer whose block list is loaded makes no
+internal call.
 
 \* These 10 sites cannot tell "not found" from "timed out": the method
 returns only success or failure, so a timeout reaches the client as a

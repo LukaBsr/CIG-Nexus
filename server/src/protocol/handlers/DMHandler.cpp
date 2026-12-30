@@ -57,9 +57,11 @@ void DMHandler::seedMessageCounter(std::optional<int> last_seq) {
 
 // docs/social/friends-dms-design.md §3.2/§3.3. Every check here is
 // in-memory except the two peer-side fallbacks, which only fire when the
-// peer has zero active connections — the common case (peer online) never
-// makes a live call at all.
-bool DMHandler::canSendDm(const session::Session* session, const std::string& peer_user_id) const {
+// peer has zero active connections (or, for the block check, a session whose
+// block list is still loading). The common case (peer online) never makes a
+// live call at all.
+DMHandler::DmPermission DMHandler::canSendDm(const session::Session* session,
+                                             const std::string& peer_user_id) const {
     const bool is_friend = contains(session->friend_ids, peer_user_id);
     const session::Session* peer_session = session_manager_->getSessionByUserId(peer_user_id);
 
@@ -76,25 +78,33 @@ bool DMHandler::canSendDm(const session::Session* session, const std::string& pe
     }
 
     if (!is_friend && !shares_guild) {
-        return false;
+        return DmPermission::NOT_PERMITTED;
     }
 
-    const bool caller_blocked_peer = contains(session->blocked_user_ids, peer_user_id);
-    bool peer_blocked_caller = false;
-    if (peer_session) {
-        peer_blocked_caller = contains(peer_session->blocked_user_ids, session->user_id);
-    } else if (internal_api_client_) {
-        if (const auto peer_blocks = internal_api_client_->fetchBlocks(peer_user_id)) {
-            for (const auto& block : *peer_blocks) {
-                if (block.user_id == session->user_id) {
-                    peer_blocked_caller = true;
-                    break;
-                }
-            }
+    if (contains(session->blocked_user_ids, peer_user_id)) {
+        return DmPermission::NOT_PERMITTED;
+    }
+
+    // Until session_context_ready, the peer's blocked_user_ids is empty
+    // because it has not loaded, not because the peer blocked nobody.
+    if (peer_session && peer_session->session_context_ready) {
+        return contains(peer_session->blocked_user_ids, session->user_id)
+                   ? DmPermission::NOT_PERMITTED
+                   : DmPermission::PERMITTED;
+    }
+
+    // Fail closed: an unreadable block list is never "not blocked".
+    const auto peer_blocks =
+        internal_api_client_ ? internal_api_client_->fetchBlocks(peer_user_id) : std::nullopt;
+    if (!peer_blocks) {
+        return DmPermission::BLOCK_LIST_UNAVAILABLE;
+    }
+    for (const auto& block : *peer_blocks) {
+        if (block.user_id == session->user_id) {
+            return DmPermission::NOT_PERMITTED;
         }
     }
-
-    return !caller_blocked_peer && !peer_blocked_caller;
+    return DmPermission::PERMITTED;
 }
 
 Message DMHandler::handleDmSend(const Message& message, int fd) const {
@@ -161,8 +171,13 @@ Message DMHandler::handleDmSend(const Message& message, int fd) const {
     // every single DM_SEND pays a live round trip even when the peer is
     // online and everything else is already in-memory, undermining the
     // exact hot-path cost concern §3.3 was resolved to avoid.
-    if (!canSendDm(session, peer_id)) {
+    switch (canSendDm(session, peer_id)) {
+    case DmPermission::PERMITTED:
+        break;
+    case DmPermission::NOT_PERMITTED:
         return makeError("DM_NOT_PERMITTED", "Cannot message this user");
+    case DmPermission::BLOCK_LIST_UNAVAILABLE:
+        return makeError("INTERNAL_ERROR", "Could not check DM permission, please retry");
     }
 
     const int message_id = ++message_counter_;
