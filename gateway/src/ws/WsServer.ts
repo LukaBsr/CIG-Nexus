@@ -6,6 +6,14 @@ import { TcpClient } from "../tcp/TcpClient";
 /** Default interval between heartbeat pings; a connection that misses one full interval is terminated. */
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 
+/**
+ * Backpressure towards the server: TCP reads stop when this many bytes wait to
+ * be sent to the browser, and restart at WS_RESUME_TCP_AT or less. Chosen with
+ * the server's limits, see docs/architecture/gateway-transport.md, "Backpressure".
+ */
+export const WS_PAUSE_TCP_AT = 256 * 1024;
+export const WS_RESUME_TCP_AT = 64 * 1024;
+
 /** WebSocket close code for an empty message (RFC 6455 §7.4.1, 1007: inconsistent payload). */
 export const CLOSE_EMPTY_MESSAGE = 1007;
 /** WebSocket close code for a message over the frame cap (RFC 6455 §7.4.1, 1009: too big). */
@@ -19,6 +27,15 @@ type WsServerOptions = {
 	tcpPort: number;
 	/** Interval between heartbeat pings, in ms. Defaults to DEFAULT_HEARTBEAT_INTERVAL_MS. */
 	heartbeatIntervalMs?: number;
+};
+
+/** What the heartbeat looks at for one connection. */
+type Liveness = {
+	tcp: TcpClient;
+	/** A pong arrived since the last ping. */
+	alive: boolean;
+	/** TCP reads were paused at the last ping and have not resumed since. */
+	undrained: boolean;
 };
 
 export class WsServer {
@@ -37,15 +54,22 @@ export class WsServer {
 		});
 		console.log(`WebSocket gateway listening on port ${this.options.wsPort}`);
 
-		const alive = new WeakMap<WebSocket, boolean>();
+		const livenessOf = new WeakMap<WebSocket, Liveness>();
 		const heartbeat = setInterval(() => {
 			for (const ws of server.clients) {
-				if (alive.get(ws) === false) {
-					// No pong since the last ping: half-open connection.
+				const liveness = livenessOf.get(ws);
+				if (!liveness) {
+					continue;
+				}
+				// No pong since the last ping: half-open connection. While the
+				// gateway is not reading the WebSocket it cannot see the pong.
+				const missedPong = !liveness.alive && !ws.isPaused;
+				if (missedPong || liveness.undrained) {
 					ws.terminate();
 					continue;
 				}
-				alive.set(ws, false);
+				liveness.alive = false;
+				liveness.undrained = liveness.tcp.isPaused;
 				ws.ping();
 			}
 		}, this.options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS);
@@ -53,11 +77,29 @@ export class WsServer {
 
 		server.on("connection", (ws, req) => {
 			const tcp = new TcpClient(this.options.tcpHost, this.options.tcpPort);
+			const liveness: Liveness = { tcp, alive: true, undrained: false };
 			let closed = false;
 
 			console.log("Ws connection from:", req.url);
-			alive.set(ws, true);
-			ws.on("pong", () => alive.set(ws, true));
+			livenessOf.set(ws, liveness);
+			ws.on("pong", () => {
+				liveness.alive = true;
+			});
+
+			const resumeWs = () => {
+				if (ws.isPaused) {
+					// Pongs were unreadable until now: allow one full interval.
+					liveness.alive = true;
+					ws.resume();
+				}
+			};
+
+			const resumeTcpIfDrained = () => {
+				if (tcp.isPaused && ws.bufferedAmount <= WS_RESUME_TCP_AT) {
+					liveness.undrained = false;
+					tcp.resume();
+				}
+			};
 
 			const closeBoth = (code?: number, reason?: string) => {
 				if (closed) {
@@ -66,6 +108,8 @@ export class WsServer {
 
 				closed = true;
 				tcp.close();
+				// The closing handshake needs the browser's close frame.
+				resumeWs();
 				ws.close(code, reason);
 			};
 
@@ -74,8 +118,13 @@ export class WsServer {
 					return;
 				}
 
-				ws.send(payload.toString());
+				ws.send(payload.toString(), resumeTcpIfDrained);
+				if (ws.bufferedAmount >= WS_PAUSE_TCP_AT) {
+					tcp.pause();
+				}
 			});
+
+			tcp.onDrain(resumeWs);
 
 			tcp.onClose(() => {
 				closeBoth();
@@ -98,7 +147,9 @@ export class WsServer {
 				}
 
 				try {
-					tcp.send(message);
+					if (!tcp.send(message)) {
+						ws.pause();
+					}
 				} catch (error) {
 					console.error("Failed to forward message to TCP:", error);
 					closeBoth(CLOSE_INTERNAL_ERROR, "Gateway error");
