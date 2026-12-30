@@ -49,6 +49,14 @@ class MessagePersistenceWorker {
     // called, and safe to call more than once (idempotent) — in
     // particular, safe to rely on being called again by the destructor
     // after an explicit stop() already ran.
+    //
+    // The drain is complete on purpose, retries included: a queued message
+    // was already delivered, so it must be saved. It has no time limit. If
+    // the web service hangs, each queued message can take about 16.5s (three
+    // attempts of 5s, plus 1.5s between them), so a shutdown can exceed the
+    // 20s stop_grace_period of docker-compose.yml, and Docker then kills the
+    // server and the messages left are lost
+    // (docs/architecture/internal-api-executor-design.md §7.4).
     void stop();
 
     // Thread-safe. In practice only ever called from the main loop thread,
