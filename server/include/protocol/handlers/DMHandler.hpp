@@ -55,13 +55,20 @@ class DMHandler {
     Message handleListDmConversations(const Message& message, int fd) const;
 
   private:
+    enum class DmPermission {
+        PERMITTED,
+        NOT_PERMITTED,
+        BLOCK_LIST_UNAVAILABLE, // the peer's block list could not be read: refuse
+    };
+
     // §3.2/§3.3: friends OR shared guild, AND NOT blocked (either
     // direction) — re-checked fresh on every call, never cached beyond
     // the in-memory Session state already hydrated at IDENTIFY and kept
     // live. Falls back to a live internal API call only for the guild-
     // membership and block checks' peer-side half, and only when the peer
-    // has zero active connections (§3.3's resolved live-fallback).
-    bool canSendDm(const session::Session* session, const std::string& peer_user_id) const;
+    // has zero active connections (§3.3's resolved live-fallback) or, for
+    // the block check, has not finished loading its block list.
+    DmPermission canSendDm(const session::Session* session, const std::string& peer_user_id) const;
 
     session::SessionManager* session_manager_ = nullptr;
     http::InternalApiClient* internal_api_client_ = nullptr;
