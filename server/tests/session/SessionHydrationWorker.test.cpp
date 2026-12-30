@@ -15,7 +15,7 @@ namespace {
 
 // A small, purpose-built fake, mirroring
 // tests/persistence/MessagePersistenceWorker.test.cpp's
-// RecordingInternalApiClient — per-call control (fail N times, then
+// RecordingInternalApiClient: per-call control (fail N times, then
 // succeed) to actually exercise the retry loop, plus thread-safe state
 // since the worker calls it from its own thread. Every method besides
 // fetchSessionContext is a stub; nothing else is exercised here.
@@ -146,7 +146,7 @@ class RecordingInternalApiClient : public http::InternalApiClient {
         return std::nullopt;
     }
 
-    // How many leading calls should fail before succeeding — set before
+    // How many leading calls should fail before succeeding; set before
     // enqueueing to exercise the worker's retry loop. A value >= the
     // worker's retry-delay-count-plus-one means "always fail."
     std::atomic<int> fail_first_n_calls{0};
@@ -178,7 +178,7 @@ bool waitUntil(const std::function<bool()>& predicate, std::chrono::milliseconds
     return predicate();
 }
 
-// Fast, deterministic schedule for tests — the real ~60s default would
+// Fast, deterministic schedule for tests; the real ~60s default would
 // make these tests unusable.
 std::vector<std::chrono::milliseconds> fastRetryDelays(size_t count) {
     return std::vector<std::chrono::milliseconds>(count, std::chrono::milliseconds(5));

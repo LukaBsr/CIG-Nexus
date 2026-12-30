@@ -27,16 +27,16 @@ services:
       - cig-nexus
 
   # design doc: Discord OAuth2 + Postgres persistence (docs/auth/discord-design.md).
-  # web is where DATABASE_URL/REDIS_URL actually get used — its real runtime
+  # web is where DATABASE_URL/REDIS_URL actually get used; its real runtime
   # dependencies are postgres/redis, not gateway (the browser talks to
   # gateway directly; the web container itself never needs it up first).
   #
   # All secrets/keys below are read from a gitignored .env file at the repo
-  # root — see .env.example for what's required and how to generate each
+  # root: see .env.example for what's required and how to generate each
   # value. Nothing sensitive is inlined in this file. The RS256 keypair is
   # the one exception to "read from .env": it lives in secrets/*.pem
   # (also gitignored) and is bind-mounted read-only below rather than
-  # passed as an env var — key material doesn't belong in `docker inspect`
+  # passed as an env var: key material doesn't belong in `docker inspect`
   # output or process environment dumps the way a short secret string is
   # already unavoidably exposed to.
   web:
@@ -44,7 +44,7 @@ services:
     restart: unless-stopped
     ports:
       - "3000:3000"
-      # 3001 (INTERNAL_PORT) is deliberately NOT published here — the
+      # 3001 (INTERNAL_PORT) is deliberately NOT published here: the
       # internal catalog API (design doc §8.1) must only be reachable from
       # other containers on the cig-nexus network, never from the host or
       # beyond. See web/server.mjs and web/test/internalIsolation.test.ts.
@@ -55,7 +55,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://redis:6379
       # No default is possible for Discord app credentials (Discord requires
-      # app registration) — web's instrumentation.ts now refuses to start
+      # app registration): web's instrumentation.ts now refuses to start
       # the process at all if either is missing or empty, rather than
       # booting and only failing later when OAuth login is attempted. Set
       # real values in .env before `docker compose up`.
@@ -69,7 +69,7 @@ services:
     volumes:
       - ./secrets/private.pem:${SESSION_JWT_PRIVATE_KEY_PATH}:ro
       - ./secrets/public.pem:${AUTH_JWT_PUBLIC_KEY_PATH}:ro
-      # docs/social/friends-dms-design.md §4.2: local-disk avatar storage —
+      # docs/social/friends-dms-design.md §4.2: local-disk avatar storage:
       # NOT under public/ (see the §4.2 correction note: Next's static
       # handler indexes public/ once at startup, so runtime-written files
       # there never become servable; avatars are served by a dynamic route
@@ -92,7 +92,7 @@ services:
       - cig-nexus
 
   # server's InternalApiClient calls web's internal-only port (design doc
-  # §8.1) — depends_on web (not the other way around) to avoid a cycle with
+  # §8.1): depends_on web (not the other way around) to avoid a cycle with
   # gateway->server below, and because the catalog-hydration fetch at
   # server startup (Server::hydrateGuildCatalog) only ever runs once, with
   # no retry, so having web already healthy first avoids booting with an
@@ -108,13 +108,13 @@ services:
       - "4242:4242"
     environment:
       INTERNAL_API_BASE_URL: http://web:3001
-      # Same value as web's INTERNAL_API_SHARED_SECRET above — both sides
+      # Same value as web's INTERNAL_API_SHARED_SECRET above: both sides
       # of the shared-secret check (design doc §9.1).
       INTERNAL_API_SHARED_SECRET: ${INTERNAL_API_SHARED_SECRET}
-      # Public counterpart of web's private key, bind-mounted below — same
+      # Public counterpart of web's private key, bind-mounted below: same
       # file as web's copy, this service just never sees private.pem.
       AUTH_JWT_PUBLIC_KEY_PATH: ${AUTH_JWT_PUBLIC_KEY_PATH}
-      # The `iss` claim the server's JWT verifier requires — must match what
+      # The `iss` claim the server's JWT verifier requires; must match what
       # web signs (web/lib/auth/jwt.ts). `:?` makes compose itself fail with
       # this message when .env lacks it, instead of the server container
       # crash-looping on its own startup check.
