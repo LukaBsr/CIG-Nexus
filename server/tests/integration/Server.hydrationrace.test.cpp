@@ -249,6 +249,19 @@ TEST_CASE("BLOCK_USER during a load is kept when the older snapshot does not hav
     REQUIRE(f.sendDm(alice, "u_bob")["code"] == "DM_NOT_PERMITTED");
 }
 
+// Blocking also ends the friendship, and unblocking does not restore it
+// (shared/protocol/README.md, BLOCK_USER and UNBLOCK_USER).
+TEST_CASE("A friendship ended by BLOCK_USER during a load does not come back with the snapshot") {
+    RaceFixture f;
+    const int alice = f.identifyAndHold("alice", {}, {"u_bob"});
+
+    REQUIRE(f.request(alice, "BLOCK_USER", "u_bob")["type"] == "USER_BLOCKED");
+    REQUIRE(f.request(alice, "UNBLOCK_USER", "u_bob")["type"] == "USER_UNBLOCKED");
+    f.releaseAndLoad(alice);
+
+    REQUIRE(f.sendDm(alice, "u_bob")["code"] == "DM_NOT_PERMITTED");
+}
+
 TEST_CASE("A friendship accepted during a load is kept when the older snapshot does not have it") {
     RaceFixture f;
     const int alice = f.identifyAndHold("alice", {}, {});
