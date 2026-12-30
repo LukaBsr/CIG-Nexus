@@ -1,5 +1,7 @@
 #include "protocol/MessageParser.hpp"
 
+#include "util/LogSanitizer.hpp"
+
 #include <stdexcept>
 #include <string>
 
@@ -12,7 +14,9 @@ Message parse_message(const std::vector<uint8_t>& frame) {
     try {
         payload = nlohmann::json::parse(json_text);
     } catch (const std::exception& e) {
-        throw std::runtime_error(std::string("Invalid JSON payload: ") + e.what());
+        // what() quotes the token the parser stopped on, which can be as long
+        // as the frame, and it ends up in the server log (#136).
+        throw std::runtime_error("Invalid JSON payload: " + util::sanitizeForLog(e.what()));
     }
 
     if (!payload.is_object()) {

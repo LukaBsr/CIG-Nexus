@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 
 #include "protocol/MessageBuilders.hpp"
 #include "protocol/MessageDispatcher.hpp"
+
+#include <string>
 
 TEST_CASE("MessageDispatcher dispatches to registered handler") {
     protocol::MessageDispatcher dispatcher;
@@ -31,6 +34,18 @@ TEST_CASE("MessageDispatcher throws on unknown message type") {
     message.payload = {{"type", "UNKNOWN"}};
 
     REQUIRE_THROWS(dispatcher.dispatch(message, -1));
+}
+
+// #136: the exception message is logged, and the type is whatever the client sent.
+TEST_CASE("MessageDispatcher bounds and escapes the unknown type in its exception") {
+    protocol::MessageDispatcher dispatcher;
+
+    protocol::Message message;
+    message.type = "BAD\n" + std::string(1000, 'T');
+
+    REQUIRE_THROWS_WITH(dispatcher.dispatch(message, -1), "Unknown message type: BAD\\n" +
+                                                              std::string(124, 'T') +
+                                                              "...(truncated, 1004 bytes)");
 }
 
 TEST_CASE("MessageDispatcher returns handler response") {
