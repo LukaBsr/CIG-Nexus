@@ -689,6 +689,12 @@ snapshot to the session. The loading connection then keeps the removed block
 or friend until it reconnects. The bug is tracked separately (issue to be
 opened) and its fix does not have to wait for PR 15.
 
+**Update (2026-12-30): fixed separately
+([#147](https://github.com/LukaBsr/CIG-Nexus/issues/147)).** A session
+records the entries removed while its load is in flight, and
+`SessionManager::applySessionContext()` skips them when it adds the
+snapshot. PR 15 can drop that record once the caller's key covers the load.
+
 It does not go first because it already runs off the loop, and its retry
 and disconnect behavior is specified and tested. `IDENTIFY` keeps replying
 at once; hydration is not a "request in flight" in the sense of §4.1.

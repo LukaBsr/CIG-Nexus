@@ -151,15 +151,17 @@ void Server::processHydrationResults() {
         }
 
         if (result.succeeded) {
+            std::vector<std::string> blocked_user_ids;
             for (const auto& block : result.context.blocks) {
-                session->blocked_user_ids.push_back(block.user_id);
+                blocked_user_ids.push_back(block.user_id);
             }
+            std::vector<std::string> friend_ids;
             for (const auto& f : result.context.friends) {
-                session->friend_ids.push_back(f.user_id);
+                friend_ids.push_back(f.user_id);
             }
             session->display_name = result.context.profile.display_name;
             session->avatar_url = result.context.profile.avatar_url;
-            session->session_context_ready = true;
+            session_manager_.applySessionContext(result.fd, blocked_user_ids, friend_ids);
 
             util::logPresenceDebug("hydration complete fd=" + std::to_string(result.fd) +
                                    " user_id=" + session->user_id);
