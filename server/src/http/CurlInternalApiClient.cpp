@@ -10,9 +10,21 @@ namespace http {
 namespace {
 
 // The internal API is called synchronously from the single-threaded
-// Server::start() loop (Server.cpp) — a stalled call must not hang the
+// Server::start() loop (Server.cpp): a stalled call must not hang the
 // server indefinitely.
 constexpr long kTimeoutSeconds = 5;
+
+// How long a connection may have been idle and still be reused. The web
+// server is Node, which closes an idle connection after 5 s: that is the
+// default http.Server keepAliveTimeout, and web/server.mjs does not override
+// it. libcurl's own default is 118 s. It compares whole seconds
+// (CURLOPT_MAXAGE_CONN, added in 7.65.0; the server's image has 7.81.0), so 4
+// means "less than 5 s".
+//
+// A read can still lose the race against that close. libcurl then sends it
+// again on a new connection, which is harmless for a read. Writes never get
+// there, see request().
+constexpr long kMaxIdleConnectionSeconds = 4;
 
 } // namespace
 
@@ -26,16 +38,25 @@ CurlInternalApiClient::request(const std::string& method, const std::optional<st
         return std::nullopt; // internalPath() refused a segment
     }
 
-    CURL* curl = curl_easy_init();
-    if (!curl) {
+    const CurlHandlePool::Lease lease = handles_.acquire();
+    if (!lease) {
         return std::nullopt;
     }
+    CURL* curl = lease.get();
+    curl_easy_reset(curl); // drops the previous call's options, keeps its connection
 
     const std::string url = base_url_ + *path;
     HttpResponse response;
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, kTimeoutSeconds);
+    // Required by libcurl when several threads use it: no signal handlers.
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXAGE_CONN, kMaxIdleConnectionSeconds);
+    // Every new connection resolves the host again. By default the handle
+    // would remember the address for 60 s, and calls would keep failing after
+    // the web container comes back with another one.
+    curl_easy_setopt(curl, CURLOPT_DNS_CACHE_TIMEOUT, 0L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response.body);
 
@@ -56,7 +77,19 @@ CurlInternalApiClient::request(const std::string& method, const std::optional<st
     } else if (method == "DELETE") {
         curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
     }
-    // "GET" needs no extra option — it's curl's default.
+    // "GET" needs no extra option, it's curl's default.
+
+    if (method != "GET") {
+        // A write gets its own connection, closed afterwards. When a reused
+        // connection closes before any response byte, libcurl sends the
+        // request again on a new one, even if the body was fully sent
+        // (Curl_retry_request() in lib/transfer.c), and the web server may
+        // have applied it already. It never does that on a fresh connection.
+        // FORBID_REUSE alone is not enough: it closes the connection after
+        // the call, but the call can still start on one a read left open.
+        curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+        curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
+    }
 
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
@@ -66,7 +99,6 @@ CurlInternalApiClient::request(const std::string& method, const std::optional<st
     }
 
     curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
 
     if (result != CURLE_OK) {
         return std::nullopt;

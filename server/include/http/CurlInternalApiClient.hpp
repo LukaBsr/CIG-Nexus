@@ -1,8 +1,10 @@
 #ifndef CIG_NEXUS_HTTP_CURL_INTERNAL_API_CLIENT_HPP
 #define CIG_NEXUS_HTTP_CURL_INTERNAL_API_CLIENT_HPP
 
+#include "http/CurlHandlePool.hpp"
 #include "http/InternalApiClient.hpp"
 
+#include <cstddef>
 #include <optional>
 #include <string>
 
@@ -11,6 +13,9 @@ namespace http {
 // Concrete InternalApiClient backed by libcurl. base_url has no trailing
 // slash, e.g. "http://web-internal:3001" (design doc §8.1/§8.2: this is
 // the only outbound HTTP the C++ server makes).
+//
+// Safe to call from several threads at once: each call uses its own curl
+// handle. Must be destroyed before curl_global_cleanup() (CurlHandlePool.hpp).
 class CurlInternalApiClient : public InternalApiClient {
   public:
     CurlInternalApiClient(std::string base_url, std::string shared_secret);
@@ -92,6 +97,9 @@ class CurlInternalApiClient : public InternalApiClient {
     std::optional<std::vector<WireUnreadCount>>
     fetchUnreadCounts(const std::string& user_id) override;
 
+    // Once no call is running, the number of curl handles this client owns.
+    std::size_t idleHandleCountForTesting() const { return handles_.idleCount(); }
+
   private:
     struct HttpResponse {
         long status = 0;
@@ -106,6 +114,7 @@ class CurlInternalApiClient : public InternalApiClient {
 
     std::string base_url_;
     std::string shared_secret_;
+    mutable CurlHandlePool handles_;
 };
 
 } // namespace http

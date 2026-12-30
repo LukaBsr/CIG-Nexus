@@ -779,7 +779,7 @@ change no behavior come first.
 | # | PR | Behavior change | New tests |
 |---|---|---|---|
 | 1 | `docs(protocol): request order and INTERNAL_ERROR on overload` (§6.2) | none (spec only) | none |
-| 2 | `refactor(server): reuse curl handles` (§7.3) | none | reuse and reconnect against `TestHttpServer`, which needs keep-alive support |
+| 2 | `refactor(server): reuse curl handles` (§7.3). Corrects §7.3: only reads reuse a connection. When a reused connection closes before any response byte, libcurl sends the request again, even if its body was fully sent, and `CURLOPT_MAXAGE_CONN` does not rule that out. A write therefore keeps opening its own connection (`CURLOPT_FRESH_CONNECT` and `CURLOPT_FORBID_REUSE`) | none | reuse and reconnect against `TestHttpServer`, which needs keep-alive support; a write is never sent twice |
 | 3 | `refactor(server): let a handler return an internal call` (`InternalCall`, `callThen()`, `HandlerResult` in the dispatcher; every handler still returns messages) | none | `callThen()` unit tests |
 | 4 | `feat(server): InternalCallExecutor` (class only, not wired) | none | §12.1; ThreadSanitizer runs in CI from here on (§12.4) |
 | 5 | `feat(server): RequestGate and request keys` (classes only, not wired) | none | §12.2 |
