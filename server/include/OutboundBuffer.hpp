@@ -67,6 +67,9 @@ class OutboundBuffer {
     // keeps whatever was not sent.
     FlushResult flush(int fd);
 
+    // Drops everything still queued, for a peer that can no longer receive.
+    void clear();
+
     std::size_t queuedBytes() const;
     std::size_t queuedFrames() const;
     bool empty() const;

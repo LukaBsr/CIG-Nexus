@@ -136,9 +136,9 @@ class Server {
     // backlog, so the listener stays readable and the loop would spin on it.
     // Stops watching it and starts again from a one-shot timer.
     void backOffListener();
-    // Flushes if writable, then reads, extracts and processes frames, or
-    // closes the connection. Drops an event whose generation is not the
-    // current connection's (fd reuse).
+    // Flushes if writable, then reads, extracts and processes frames, also on
+    // a hangup: what the client sent before it is still in the socket. Drops
+    // an event whose generation is not the current connection's (fd reuse).
     void handleConnectionEvent(ConnectionId id, std::uint32_t mask);
 
     // The write side of the loop (§3.2, §5.4; ServerEventLoop.cpp).
@@ -148,11 +148,15 @@ class Server {
     // paused connection resumable, and a resume queues replies.
     void reapAndFlush();
     // Writes what the socket takes now, then arms EPOLLOUT if some is left,
-    // disarms it if none is, or marks the connection closing on an error. A
+    // disarms it if none is, or calls hangUp() on a socket error. A
     // paused connection that is down to kResumeReadsAt becomes resumable; it
     // is not resumed here, because delivery calls this too, and resuming
     // dispatches requests.
     void flushConnection(Connection& conn);
+    // The peer can no longer receive: gives up on everything queued for it,
+    // but leaves the connection open until the frames it sent before are read
+    // and processed (processFrames() closes it). The first reason given wins.
+    void hangUp(Connection& conn, CloseReason reason, std::string detail = {});
     // The only epoll_ctl(MOD) for a connection: its interest set is computed
     // from both flags together, so changing one cannot undo the other. Both
     // setters return false on failure, with errno set and nothing changed.
@@ -176,6 +180,9 @@ class Server {
     // on when it returns. Also how a paused connection resumes: epoll does
     // not report frames that were already read. Stops early if the
     // connection gets marked closing partway through.
+    // Marks the connection closing once the last frame before the end of its
+    // input is processed, or if it hung up and the watermark is reached: it
+    // will never resume, so the rest is dropped.
     void processFrames(Connection& conn);
     // Parses and dispatches one frame and delivers its responses.
     void processFrame(Connection& conn, const std::vector<uint8_t>& frame);

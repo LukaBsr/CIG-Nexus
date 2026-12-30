@@ -160,6 +160,35 @@ that still described the polling loop now describe the epoll loop. The one in
 `Server.lifecycle.test.cpp` no longer covers `MSG_NOSIGNAL`: the reset
 connection is closed before the broadcast. `OutboundBuffer.test.cpp` does.
 
+**2026-12-30:** requests received before the end of a connection are no longer
+dropped ([#135](https://github.com/LukaBsr/CIG-Nexus/issues/135)). This changes
+steps 2 and 4 of §2.4, which closed the connection on `EPOLLHUP`, `EPOLLERR`
+and end of stream without processing what had been read:
+
+- **end of stream** (`LoopState::input_ended`): the complete frames are
+  processed first, then `processFrames()` marks the connection closing. If they
+  reach the read pause (§3.3), the connection stays open and paused, and the
+  rest is processed as the client reads, as for any paused connection. The
+  stall timeout (§3.4) still bounds it;
+- **peer gone** (`LoopState::hung_up`): `EPOLLHUP`, `EPOLLERR` or a failed
+  write. Nothing can be delivered any more, so the outbound buffer is emptied
+  and never flushed again, and there is no resume to wait for. Pending input
+  is still read, 64 KiB per iteration, and processed until `kPauseReadsAt` is
+  queued again. That bounds the work done for a client that cannot see it. What
+  is left then is dropped, with a log line;
+- **a failed write no longer closes at once**: what the client sent before it
+  left is still in the socket. `Server::hangUp()` shuts the socket down, so
+  that epoll reports `EPOLLHUP` in the next iteration whatever the error was;
+- **the final flush** in `closeConnection()` (§5.4) is unchanged: up to 1 MiB
+  of replies can still be queued when a half-closed client's last request is
+  processed, and what its socket does not take at once is dropped. Waiting for
+  it was rejected: it would keep a finished connection, and the user's
+  presence, alive for up to the stall timeout.
+
+The client-visible part is in the spec's
+[Behavior Notes](../../shared/protocol/README.md#behavior-notes), "Requests
+sent just before disconnecting". Tests: `Server.lastframes.test.cpp`.
+
 ---
 
 ## 1. Current behavior
