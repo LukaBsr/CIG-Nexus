@@ -97,6 +97,11 @@ class Server {
     // sleeps from one that spins. Same thread safety as above.
     std::uint64_t readPauseCountForTesting() const;
     std::uint64_t loopIterationCountForTesting() const;
+    // True once start() has finished its startup phase: listening, hydrated,
+    // registered with epoll. A thread that has seen true may call
+    // bound_port(), which on its own is not synchronized with start(). Same
+    // thread safety as above.
+    bool startupCompleteForTesting() const;
 
     // Runs the event loop on the calling thread until stop().
     void start();
@@ -312,6 +317,7 @@ class Server {
     std::atomic<std::uint64_t> outbound_arm_count_{0};
     std::atomic<std::uint64_t> read_pause_count_{0};
     std::atomic<std::uint64_t> loop_iteration_count_{0};
+    std::atomic<bool> startup_complete_{false};
 
     // Protocol dispatch and handlers
     protocol::MessageDispatcher dispatcher_;

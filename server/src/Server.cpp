@@ -117,6 +117,10 @@ std::uint64_t Server::loopIterationCountForTesting() const {
     return loop_iteration_count_;
 }
 
+bool Server::startupCompleteForTesting() const {
+    return startup_complete_;
+}
+
 void Server::start() {
     if (running_) {
         throw std::runtime_error("Server is already running");
@@ -171,6 +175,8 @@ void Server::runStartup() {
         !poller_.add(waker_.fd(), EPOLLIN, EpollPoller::kWakeId)) {
         throw std::runtime_error(std::string("Failed to register with epoll: ") + strerror(errno));
     }
+
+    startup_complete_ = true;
 }
 
 void Server::processFrames(Connection& conn) {

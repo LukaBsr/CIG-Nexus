@@ -130,6 +130,9 @@ TEST_CASE("Server removes a closed connection from epoll even if its socket was 
     REQUIRE(server_fd >= 0);
     const int duplicate = ::dup(server_fd);
     REQUIRE(duplicate >= 0);
+    // The server reads this frame, sent after the dup(), before it can see the
+    // close below, so its own close() of server_fd is ordered after the dup().
+    REQUIRE(client.helloRoundTrip());
 
     client.close();
     const bool deregistered = waitFor([&] { return epollRegistrationCount() == idle; });

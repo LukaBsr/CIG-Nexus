@@ -33,7 +33,7 @@ TEST_CASE("Server broadcasts PRESENCE_UPDATE online/offline only on real transit
     server.configureAuth(keys.publicKeyPem(), test_helpers::kTestIssuer);
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     auto identify_raw = [&](int fd, const std::string& user_id, const std::string& username) {
         send_framed(fd, R"({"type":"HELLO","version":"0.1","client":"web"})");
@@ -114,7 +114,7 @@ TEST_CASE("Server excludes a blocked user's connections from the blocker's PRESE
     server.setInternalApiClient(std::move(api));
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     auto identify_raw = [&](int fd, const std::string& user_id, const std::string& username) {
         send_framed(fd, R"({"type":"HELLO","version":"0.1","client":"web"})");
@@ -193,7 +193,7 @@ TEST_CASE("Server broadcasts online on every reconnect, not just the first, acro
     server.configureAuth(keys.publicKeyPem(), test_helpers::kTestIssuer);
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     // A pure observer, same role bob plays above: proves the broadcast is
     // real (lobby-wide), not just alice's own connection echoing itself.
