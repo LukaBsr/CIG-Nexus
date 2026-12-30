@@ -1015,6 +1015,11 @@ stalled gateway. It would complement it by moving slow-browser pressure
 from gateway memory to the server's cap; worth a separate issue once PR 5
 lands.
 
+**2026-12-30:** built as [#121](https://github.com/LukaBsr/CIG-Nexus/issues/121),
+in both directions. A slow browser now reaches the server as `EAGAIN`, so
+§1.4's remark that it is absorbed in gateway memory no longer holds. Limits
+and reasons: [gateway-transport.md](gateway-transport.md#backpressure).
+
 ### 9.5 Edge-triggered epoll
 
 See §2.2. Rejected for correctness risk with no measurable gain at this
