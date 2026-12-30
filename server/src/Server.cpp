@@ -14,6 +14,7 @@
 
 Server::Server(uint16_t port) : port_(port), running_(false), listener_(port) {
 
+    dispatcher_.setSessionManager(&session_manager_);
     chat_handler_.setSessionManager(&session_manager_);
     identify_handler_.setSessionManager(&session_manager_);
     // RevocationCache needs no PEM/config, so it's always safe to wire in,
@@ -60,6 +61,7 @@ void Server::configureAuth(const std::string& jwt_public_key_pem,
 
 void Server::setInternalApiClient(std::unique_ptr<http::InternalApiClient> client) {
     internal_api_client_ = std::move(client);
+    dispatcher_.setInternalApiClient(internal_api_client_.get());
     guild_handler_.setInternalApiClient(internal_api_client_.get());
     channel_handler_.setInternalApiClient(internal_api_client_.get());
     invite_handler_.setInternalApiClient(internal_api_client_.get());
@@ -118,6 +120,10 @@ std::uint64_t Server::loopIterationCountForTesting() const {
     return loop_iteration_count_;
 }
 
+bool Server::startupCompleteForTesting() const {
+    return startup_complete_;
+}
+
 void Server::start() {
     if (running_) {
         throw std::runtime_error("Server is already running");
@@ -172,6 +178,8 @@ void Server::runStartup() {
         !poller_.add(waker_.fd(), EPOLLIN, EpollPoller::kWakeId)) {
         throw std::runtime_error(std::string("Failed to register with epoll: ") + strerror(errno));
     }
+
+    startup_complete_ = true;
 }
 
 void Server::processFrames(Connection& conn) {

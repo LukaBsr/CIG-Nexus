@@ -169,7 +169,7 @@ TEST_CASE("Server keeps running and serving clients while accept() fails with EM
     Server server(0);
     server.configureAuth(keys.publicKeyPem(), test_helpers::kTestIssuer);
     ServerThread running(server);
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
     const uint16_t port = server.bound_port();
 
     const int identified = tcp_connect(port);
@@ -240,7 +240,7 @@ TEST_CASE("Server backs off instead of spinning while accept() fails with EMFILE
 
     Server server(0);
     ServerThread running(server);
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     const int waiting = makeClientSocket();
     REQUIRE(waiting >= 0);

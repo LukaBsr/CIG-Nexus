@@ -209,7 +209,7 @@ TEST_CASE("encodeFrame matches what Server::sendMessage() puts on the wire", "[O
 
     Server server(0);
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     const int fd = tcp_connect(server.bound_port());
     REQUIRE(fd >= 0);

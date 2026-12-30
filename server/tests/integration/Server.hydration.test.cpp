@@ -36,7 +36,7 @@ TEST_CASE("Server keeps other connections responsive during one connection's slo
     server.setInternalApiClient(std::move(api));
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd_alice = tcp_connect(server.bound_port());
     REQUIRE(fd_alice >= 0);
@@ -97,7 +97,7 @@ TEST_CASE("Server drops a hydration result for a connection that already closed,
     server.setInternalApiClient(std::move(api));
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd_alice = tcp_connect(server.bound_port());
     REQUIRE(fd_alice >= 0);
@@ -155,7 +155,7 @@ TEST_CASE("A second tab's hydration never completing, then disconnecting, does n
     server.setInternalApiClient(std::move(api));
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd_bob = tcp_connect(server.bound_port());
     REQUIRE(fd_bob >= 0);
@@ -237,7 +237,7 @@ TEST_CASE("Server sends SESSION_CONTEXT_UNAVAILABLE and disconnects once hydrati
     server.setInternalApiClient(std::move(api));
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd = tcp_connect(server.bound_port());
     REQUIRE(fd >= 0);

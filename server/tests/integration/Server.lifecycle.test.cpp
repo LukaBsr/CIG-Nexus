@@ -26,7 +26,7 @@ TEST_CASE("Server exits start() when stop() is called externally") {
     Server server(0); // port 0: OS assigns a free ephemeral port
     std::thread t([&server] { server.start(); });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
     server.stop();
     t.join(); // would hang indefinitely if stop() had no effect
 
@@ -40,7 +40,7 @@ TEST_CASE("Server exits start() when stop() is called externally") {
 TEST_CASE("Server returns PROTOCOL_VIOLATION for unknown message type") {
     Server server(0); // port 0: OS assigns a free ephemeral port
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd = tcp_connect(server.bound_port());
     REQUIRE(fd >= 0);
@@ -75,7 +75,7 @@ TEST_CASE("Server returns PROTOCOL_VIOLATION for unknown message type") {
 TEST_CASE("Server tags a handler-originated ERROR with the request's type") {
     Server server(0);
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd = tcp_connect(server.bound_port());
     REQUIRE(fd >= 0);
@@ -101,7 +101,7 @@ TEST_CASE("Server tags a handler-originated ERROR with the request's type") {
 TEST_CASE("Server sends no ERROR, and so no request_type, for an unparseable request") {
     Server server(0);
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd = tcp_connect(server.bound_port());
     REQUIRE(fd >= 0);
@@ -140,7 +140,7 @@ TEST_CASE("Server handles CREATE_GUILD end-to-end") {
     server.setInternalApiClient(std::make_unique<test_helpers::FakeInternalApiClient>());
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd = tcp_connect(server.bound_port());
     REQUIRE(fd >= 0);
@@ -180,7 +180,7 @@ TEST_CASE("Server delivers CHANNEL_MESSAGE only to connections with that channel
     server.setInternalApiClient(std::make_unique<test_helpers::FakeInternalApiClient>());
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     auto identify = [&](int fd, const std::string& user_id, const std::string& username) {
         send_framed(fd, R"({"type":"HELLO","version":"0.1","client":"web"})");
@@ -277,7 +277,7 @@ TEST_CASE("Server survives broadcasting to a connection reset by its peer") {
     server.configureAuth(keys.publicKeyPem(), test_helpers::kTestIssuer);
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     auto identify = [&](int fd, const std::string& user_id, const std::string& username) {
         send_framed(fd, R"({"type":"HELLO","version":"0.1","client":"web"})");
@@ -332,7 +332,7 @@ TEST_CASE("Server closes only the connection that sends an invalid frame size") 
     server.configureAuth(keys.publicKeyPem(), test_helpers::kTestIssuer);
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     int fd_good = tcp_connect(server.bound_port());
     REQUIRE(fd_good >= 0);
@@ -380,7 +380,7 @@ TEST_CASE("Server does not deliver BROADCAST messages to connections that haven'
     server.configureAuth(keys.publicKeyPem(), test_helpers::kTestIssuer);
 
     std::thread t([&server] { server.start(); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(waitUntilStarted(server));
 
     auto identify_raw = [&](int fd, const std::string& user_id, const std::string& username) {
         send_framed(fd, R"({"type":"IDENTIFY","session_token":")" +
