@@ -12,6 +12,16 @@ body below is left as the original point-in-time proposal, so it
 describes `ci-server.yml` and "nothing has been modified" as of when it was
 written.
 
+**2026-12-30, added since this audit
+([#143](https://github.com/LukaBsr/CIG-Nexus/issues/143)):** `server-ci.yml`
+has a second job, `thread-sanitizer`, next to `build-and-test` and with the
+same triggers and path filters. It builds `cig-nexus-tests` with
+`-fsanitize=thread` (`RelWithDebInfo`) in its own directory,
+`server/build/tsan`, and runs it. ThreadSanitizer exits 66 after any warning,
+even when every test passes, so a single data race fails the job. The
+checkout and package steps are shared with `build-and-test` through YAML
+anchors.
+
 Scope: `.github/workflows/` as it exists today (`ci-server.yml`,
 `web-ci.yml` — there are no others), audited against the repo's current
 post-auth-merge state (Postgres/Redis-backed persistence, RSA-signed

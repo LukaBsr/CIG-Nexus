@@ -23,6 +23,9 @@ changes. Two spec sentences do (§6.2).
 up its retries at shutdown and the server has a 20 s `stop_grace_period`.
 §7.4 is updated; §2.1 describes the worker before that change.
 
+**2026-12-30:** decision 4 (§13) is built too, ahead of PR 4
+([#143](https://github.com/LukaBsr/CIG-Nexus/issues/143)): CI runs the
+server tests under ThreadSanitizer (§12.4).
 **2026-12-30:** PR 4 (§11) is built: `protocol::InternalCallExecutor`, as §7
 describes it, with the tests of §12.1. Nothing in `Server` uses it before
 PR 6. Choices this note left open:
@@ -849,7 +852,7 @@ two of them must land before one:
 
 | PR | When | Decision |
 |---|---|---|
-| Fix the 23 ThreadSanitizer warnings in the tests | before PR 4 | 4 |
+| Fix the 23 ThreadSanitizer warnings in the tests, and the CI job (built, #143) | before PR 4 | 4 |
 | `DM_SEND` refuses when the peer's block list cannot be read | before PR 7 | 3 |
 | `INTERNAL_ERROR` instead of "not found" on a timeout, 10 sites | after the migration | 2 |
 | Hydration gives up its retries at shutdown, `stop_grace_period: 20s` (built, #144) | any time | 6 |
@@ -950,6 +953,11 @@ PR 7, the rest with PR 6.
 
 ### 12.4 No races, no sleeps
 
+**Status (2026-12-30): TSan in CI: built (#143).** The `thread-sanitizer`
+job of `.github/workflows/server-ci.yml` runs the suite on every change under
+`server/` and fails on any warning. The ThreadSanitizer bullet below
+describes the state before it.
+
 - **`GatedInternalApiClient`**, a subclass of the fake, blocks chosen
   methods on a condition variable. `waitUntilEntered(n)` returns once `n`
   calls are inside; `release()` lets them go. A test never guesses how long
@@ -1004,7 +1012,7 @@ repository owner. "Issue to be opened" marks work tracked outside #113.
    PR 7. Issue to be opened.
 4. **Does CI get a ThreadSanitizer job?** (§12.4)
    **Decision:** yes, from PR 4 on. The 23 existing warnings in the tests
-   are fixed in a small PR before it. Issue to be opened.
+   are fixed in a small PR before it. Built 2026-12-30 (#143), before PR 4.
 5. **What about a write that times out but was committed?** (§6.3)
    **Decision:** accepted for now: the cache can stay wrong until a restart.
    Recorded in `docs/known-issues.md`.
