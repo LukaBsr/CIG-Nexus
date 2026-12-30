@@ -46,6 +46,12 @@ class SessionManager {
     // docs/social/friends-dms-design.md §3.3: same shape, for friend_ids.
     void addFriend(int socket_fd, const std::string& friend_user_id);
     void removeFriend(int socket_fd, const std::string& friend_user_id);
+    // Applies the lists read by the post-IDENTIFY load and sets
+    // session_context_ready. They can be older than the calls above made
+    // since IDENTIFY, so where the two disagree about a user, the last call
+    // above wins (#147).
+    void applySessionContext(int socket_fd, const std::vector<std::string>& blocked_user_ids,
+                             const std::vector<std::string>& friend_ids);
 
     // docs/guilds/social-presence-design.md §3.1: presence is derived from
     // connection count, not "does a Session exist for this fd" — a user can

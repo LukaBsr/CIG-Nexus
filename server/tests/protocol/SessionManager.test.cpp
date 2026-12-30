@@ -228,3 +228,72 @@ TEST_CASE("SessionManager a user can go offline then online again") {
     REQUIRE(manager.incrementPresence("u_1")); // 0 -> 1 again: a fresh transition
     REQUIRE(manager.isOnline("u_1"));
 }
+
+// #147: the post-IDENTIFY load can return data read before a change that this
+// session has already seen.
+
+TEST_CASE("SessionManager applySessionContext fills an untouched session and marks it ready") {
+    session::SessionManager manager;
+    session::Session& session = manager.createSession(1);
+
+    manager.applySessionContext(1, {"u_2"}, {"u_3", "u_4"});
+
+    REQUIRE(session.blocked_user_ids == std::vector<std::string>{"u_2"});
+    REQUIRE(session.friend_ids == std::vector<std::string>{"u_3", "u_4"});
+    REQUIRE(session.session_context_ready);
+}
+
+TEST_CASE("SessionManager applySessionContext keeps the last change made during the load") {
+    session::SessionManager manager;
+    session::Session& session = manager.createSession(1);
+
+    SECTION("removed") {
+        manager.removeBlockedUser(1, "u_2");
+        manager.removeFriend(1, "u_3");
+        manager.applySessionContext(1, {"u_2"}, {"u_3"});
+        REQUIRE(session.blocked_user_ids.empty());
+        REQUIRE(session.friend_ids.empty());
+    }
+    SECTION("removed, then added again") {
+        manager.removeBlockedUser(1, "u_2");
+        manager.addBlockedUser(1, "u_2");
+        manager.removeFriend(1, "u_3");
+        manager.addFriend(1, "u_3");
+        manager.applySessionContext(1, {}, {});
+        REQUIRE(session.blocked_user_ids == std::vector<std::string>{"u_2"});
+        REQUIRE(session.friend_ids == std::vector<std::string>{"u_3"});
+    }
+    SECTION("added, then removed again") {
+        manager.addBlockedUser(1, "u_2");
+        manager.removeBlockedUser(1, "u_2");
+        manager.addFriend(1, "u_3");
+        manager.removeFriend(1, "u_3");
+        manager.applySessionContext(1, {"u_2"}, {"u_3"});
+        REQUIRE(session.blocked_user_ids.empty());
+        REQUIRE(session.friend_ids.empty());
+    }
+    SECTION("added, and already in the loaded lists") {
+        manager.addBlockedUser(1, "u_2");
+        manager.addFriend(1, "u_3");
+        manager.applySessionContext(1, {"u_2"}, {"u_3"});
+        REQUIRE(session.blocked_user_ids == std::vector<std::string>{"u_2"});
+        REQUIRE(session.friend_ids == std::vector<std::string>{"u_3"});
+    }
+
+    REQUIRE(session.unblocked_while_loading.empty());
+    REQUIRE(session.unfriended_while_loading.empty());
+}
+
+TEST_CASE("SessionManager records no removal once the context is loaded") {
+    session::SessionManager manager;
+    session::Session& session = manager.createSession(1);
+    manager.applySessionContext(1, {"u_2"}, {"u_3"});
+
+    manager.removeBlockedUser(1, "u_2");
+    manager.removeFriend(1, "u_3");
+
+    REQUIRE(session.blocked_user_ids.empty());
+    REQUIRE(session.friend_ids.empty());
+    REQUIRE(session.unblocked_while_loading.empty());
+    REQUIRE(session.unfriended_while_loading.empty());
+}

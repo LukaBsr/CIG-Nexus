@@ -508,6 +508,10 @@ internal API write — mirrors how a protocol action that changes guild
 membership updates `Session.guild_ids` immediately rather than waiting
 for a future reconnect to pick it up.
 
+**Update (2026-12-30, #147):** `BLOCK_USER` also removes each user from the
+other's cached `friend_ids`, since §2.3's transaction deletes the
+friendship. The blocked user still receives no message about it.
+
 ---
 
 ## 3. Direct Messages

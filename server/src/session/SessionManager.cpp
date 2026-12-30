@@ -6,6 +6,34 @@
 
 namespace session {
 
+namespace {
+
+bool contains(const std::vector<std::string>& ids, const std::string& id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+void addOnce(std::vector<std::string>& ids, const std::string& id) {
+    if (!contains(ids, id)) {
+        ids.push_back(id);
+    }
+}
+
+void removeAll(std::vector<std::string>& ids, const std::string& id) {
+    ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
+}
+
+void mergeLoaded(std::vector<std::string>& ids, const std::vector<std::string>& loaded,
+                 std::vector<std::string>& removed_while_loading) {
+    for (const auto& id : loaded) {
+        if (!contains(removed_while_loading, id)) {
+            addOnce(ids, id);
+        }
+    }
+    removed_while_loading.clear();
+}
+
+} // namespace
+
 Session& SessionManager::createSession(int socket_fd) {
     const auto now = std::chrono::system_clock::now();
     const auto timestamp =
@@ -112,10 +140,8 @@ void SessionManager::addBlockedUser(int socket_fd, const std::string& blocked_us
         return;
     }
 
-    auto& ids = session->blocked_user_ids;
-    if (std::find(ids.begin(), ids.end(), blocked_user_id) == ids.end()) {
-        ids.push_back(blocked_user_id);
-    }
+    addOnce(session->blocked_user_ids, blocked_user_id);
+    removeAll(session->unblocked_while_loading, blocked_user_id);
 }
 
 void SessionManager::removeBlockedUser(int socket_fd, const std::string& blocked_user_id) {
@@ -124,8 +150,10 @@ void SessionManager::removeBlockedUser(int socket_fd, const std::string& blocked
         return;
     }
 
-    auto& ids = session->blocked_user_ids;
-    ids.erase(std::remove(ids.begin(), ids.end(), blocked_user_id), ids.end());
+    removeAll(session->blocked_user_ids, blocked_user_id);
+    if (!session->session_context_ready) {
+        addOnce(session->unblocked_while_loading, blocked_user_id);
+    }
 }
 
 void SessionManager::addFriend(int socket_fd, const std::string& friend_user_id) {
@@ -134,10 +162,8 @@ void SessionManager::addFriend(int socket_fd, const std::string& friend_user_id)
         return;
     }
 
-    auto& ids = session->friend_ids;
-    if (std::find(ids.begin(), ids.end(), friend_user_id) == ids.end()) {
-        ids.push_back(friend_user_id);
-    }
+    addOnce(session->friend_ids, friend_user_id);
+    removeAll(session->unfriended_while_loading, friend_user_id);
 }
 
 void SessionManager::removeFriend(int socket_fd, const std::string& friend_user_id) {
@@ -146,8 +172,23 @@ void SessionManager::removeFriend(int socket_fd, const std::string& friend_user_
         return;
     }
 
-    auto& ids = session->friend_ids;
-    ids.erase(std::remove(ids.begin(), ids.end(), friend_user_id), ids.end());
+    removeAll(session->friend_ids, friend_user_id);
+    if (!session->session_context_ready) {
+        addOnce(session->unfriended_while_loading, friend_user_id);
+    }
+}
+
+void SessionManager::applySessionContext(int socket_fd,
+                                         const std::vector<std::string>& blocked_user_ids,
+                                         const std::vector<std::string>& friend_ids) {
+    Session* session = getSession(socket_fd);
+    if (!session) {
+        return;
+    }
+
+    mergeLoaded(session->blocked_user_ids, blocked_user_ids, session->unblocked_while_loading);
+    mergeLoaded(session->friend_ids, friend_ids, session->unfriended_while_loading);
+    session->session_context_ready = true;
 }
 
 bool SessionManager::isMemberOfGuild(int socket_fd, const std::string& guild_id) const {
