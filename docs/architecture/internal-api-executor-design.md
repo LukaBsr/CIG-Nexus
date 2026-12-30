@@ -1,6 +1,6 @@
 # Internal API Executor: Moving Handler HTTP Calls off the Event Loop
 
-**Status: proposed (2026-12-24), decisions recorded 2026-12-28, nothing built.**
+**Status: proposed (2026-12-24), decisions recorded 2026-12-28, executor not built.**
 Design note for [#113](https://github.com/LukaBsr/CIG-Nexus/issues/113). It
 implements step 3 of the
 [architecture review's decision](review-2026-12.md#5-decision) (Trajectory 1)
@@ -16,6 +16,11 @@ It plugs into the loop of [`event-loop-design.md`](event-loop-design.md)
 (`epoll`, `LoopWaker`, `Timers`, the post-I/O phase, `closeConnection()`,
 generation-tagged `ConnectionId`). No message type, field or error code
 changes. Two spec sentences do (§6.2).
+
+**2026-12-30:** decision 6 (§13) is built, in its own PR
+([#144](https://github.com/LukaBsr/CIG-Nexus/issues/144)): hydration gives
+up its retries at shutdown and the server has a 20 s `stop_grace_period`.
+§7.4 is updated; §2.1 describes the worker before that change.
 
 All `file:line` citations are against `main` at `b8cd946`. Handler files are
 under `server/src/protocol/handlers/`.
@@ -649,13 +654,22 @@ Discarding calls not started is safe: they changed nothing, and the client
 sees a closed connection, as for a frame that was never read. Step 1 takes
 up to 5 s, or 10 s for a `DM_SEND`.
 
-Today the hydration worker's drain can take longer than that, because it
-goes through all its retries, and Docker kills the server after 10 s. Both
-change in their own PR (§13, decision 6): hydration gives up its retries at
-shutdown, and `docker-compose.yml` gets `stop_grace_period: 20s` for the
-server. That covers step 1 plus one last hydration attempt (5 s). It does
-not bound step 3: with a web service that hangs, each message still queued
-can take up to 16.5 s (three attempts).
+**Built 2026-12-30** (§13, decision 6,
+[#144](https://github.com/LukaBsr/CIG-Nexus/issues/144)), before the
+executor. In step 4, `SessionHydrationWorker::stop()` drops the jobs not
+started, wakes the worker if it is waiting for a retry, and waits only for
+the attempt in progress (up to 5 s). An abandoned job produces no result.
+Before, it went through all its retries, about 60 s per job.
+`docker-compose.yml` sets `stop_grace_period: 20s` for the server instead
+of Docker's default 10 s. That covers step 1 plus one last hydration
+attempt.
+
+**It does not bound step 3, so a shutdown can still exceed 20 s if the web
+service hangs.** `MessagePersistenceWorker` keeps its full drain, retries
+included, because a delivered message must be saved. Each message still
+queued can then take about 16.5 s (three attempts of 5 s, plus 1.5 s
+between them), so two are enough. Docker then kills the server, and the
+messages left in the queue are lost.
 
 In `Server`, the executor is declared after `internal_api_client_`,
 `waker_` and the handlers, so it is destroyed, and its threads joined,
@@ -810,7 +824,7 @@ two of them must land before one:
 | Fix the 23 ThreadSanitizer warnings in the tests | before PR 4 | 4 |
 | `DM_SEND` refuses when the peer's block list cannot be read | before PR 7 | 3 |
 | `INTERNAL_ERROR` instead of "not found" on a timeout, 10 sites | after the migration | 2 |
-| Hydration gives up its retries at shutdown, `stop_grace_period: 20s` | any time | 6 |
+| Hydration gives up its retries at shutdown, `stop_grace_period: 20s` (built, #144) | any time | 6 |
 | `JOIN_GUILD` updates all of the user's connections | any time | 7 |
 | Rate limit `BLOCK_USER`, `UNBLOCK_USER` and `REMOVE_FRIEND` | any time | 9 |
 | Hydration snapshot race | any time | §8.2 |
@@ -968,7 +982,7 @@ repository owner. "Issue to be opened" marks work tracked outside #113.
    Recorded in `docs/known-issues.md`.
 6. **Should hydration give up its retries at shutdown?** (§7.4)
    **Decision:** yes, and `docker-compose.yml` gets `stop_grace_period: 20s`
-   for the server, both in their own PR. Issue to be opened.
+   for the server, both in their own PR. Built 2026-12-30 (#144).
 7. **Is it intended that `JOIN_GUILD` updates only the connection that joined?** (§5.2)
    **Decision:** no, it is a bug. `JOIN_GUILD` must update all of the user's
    connections, as `APPROVE_JOIN_REQUEST` does. Separate PR, issue to be
