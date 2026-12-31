@@ -44,6 +44,9 @@ class MessageDispatcher {
     // InternalCall is logged and answered with INTERNAL_ERROR instead (§6.1).
     std::vector<Message> dispatch(const Message& message, int fd) const;
 
+    // Every type that has a handler, in no particular order.
+    std::vector<std::string> registeredTypes() const;
+
   private:
     std::vector<Message> runCall(InternalCall& call, const std::string& request_type, int fd) const;
 

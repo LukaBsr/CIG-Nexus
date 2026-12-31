@@ -47,6 +47,28 @@ PR 6. Choices this note left open:
 - The counter of queued calls (§12.4) and the durations to log (§13,
   decision 8) are left to PR 6, their first user.
 
+**2026-12-30:** PR 5 (§11) is built: `RequestGate` and `requestKeys()`, not
+wired into the server yet. Where §4 and §5 left a choice, or the code differs
+from their wording:
+
+- `requestKeys()` takes the caller's session, not only its user id, because it
+  has to know whether the caller has identified. It returns `nullopt` for a
+  type that is not in the table, and a test compares the table with the
+  registered routes.
+- When one of two ids is malformed, the other one still gives its key.
+- A user who targets themselves needs the same key twice. The gate merges the
+  two (exclusive wins), otherwise the request would wait for itself.
+- The gate refuses a second request on a busy connection instead of queueing
+  it. Its keys can depend on what the first one does (`IDENTIFY`), so they are
+  computed when the frame is taken from `unprocessed_frames`.
+- The gate itself keeps the list of granted requests that §5.4 calls
+  `granted_`, and `reapAndFlush()` will take them from it one at a time. If a
+  connection closes between the grant and the dispatch, its keys are released
+  at once.
+- The 5 s limit of §6.3 is checked when a granted request is taken from that
+  list. It expires after more than 5 s, not at exactly 5 s. An expired request
+  has left the gate: it holds no key and its connection is free.
+
 All `file:line` citations are against `main` at `b8cd946`. Handler files are
 under `server/src/protocol/handlers/`.
 

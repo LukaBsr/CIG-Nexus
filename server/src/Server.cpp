@@ -125,6 +125,10 @@ bool Server::startupCompleteForTesting() const {
     return startup_complete_;
 }
 
+std::vector<std::string> Server::routedTypesForTesting() const {
+    return dispatcher_.registeredTypes();
+}
+
 void Server::start() {
     if (running_) {
         throw std::runtime_error("Server is already running");
