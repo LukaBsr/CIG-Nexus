@@ -1,0 +1,63 @@
+name: Bug report
+description: Something does not work as specified
+labels: ["type: bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report a vulnerability here. Follow the [security policy](https://github.com/LukaBsr/CIG-Nexus/security/policy) instead.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens
+      description: The actual behavior, and who or what it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should happen
+      description: If the protocol spec or a design doc describes it, link the section.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: If you found it by reading the code, say so and point to the file and function.
+      placeholder: |
+        1. Log in and open a guild
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Used to pick the "area:" labels.
+      multiple: true
+      options:
+        - web
+        - gateway
+        - server
+        - protocol
+        - docker
+        - ci
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: v0.7.0, or a commit hash of main
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and environment
+      description: Relevant output, browser and OS. Remove secrets, tokens and personal data.
+      render: text
+    validations:
+      required: false

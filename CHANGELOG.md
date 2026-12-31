@@ -68,6 +68,7 @@
 
 **Docs & CI**
 - CI now runs the C++ server test suite under ThreadSanitizer on every change under `server/`, in a separate `thread-sanitizer` job of `server-ci.yml` that fails on any data race warning (#143)
+- Community health files: `CONTRIBUTING.md`, `SECURITY.md` (private reporting through GitHub, current minor version supported), `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), issue forms for bugs, features and chores that set the matching `type:` label, and a pull request template (#115)
 - Protocol spec (`shared/protocol/README.md`): documents request order on one connection, ahead of the change that moves internal API calls off the event loop, and extends `INTERNAL_ERROR` to an internal API that failed, timed out or is overloaded. No new message type or error code (#113)
 - Protocol spec (`shared/protocol/README.md`): documents two server behaviors ahead of the event-loop change that implements them. The server may close a connection that does not drain its outbound data (slow consumer), and it never emits a frame over 1 MiB, answering with `INTERNAL_ERROR` instead. No new message type or error code (#112)
 - `CLAUDE.md` refreshed: layout trees and architecture summaries replaced by pointers to `docs/`, gateway test command added, and new working-convention sections (issues and labels, no AI attribution, dependency-update procedure, writing style)

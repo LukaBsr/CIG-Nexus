@@ -1,0 +1,8 @@
+# Blank issues stay enabled: the forms cover "type: bug", "type: feature" and
+# "type: chore", but issues are also filed as "type: docs", "type: refactor"
+# and "type: security" (public hardening work, not vulnerability reports).
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/LukaBsr/CIG-Nexus/security/policy
+    about: Read SECURITY.md and report it privately. Do not open a public issue.
