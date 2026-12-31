@@ -1,0 +1,49 @@
+name: Feature request
+description: New feature or user-visible improvement
+labels: ["type: feature"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is missing or awkward today, and for whom.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What the user, or the service, would do differently.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Used to pick the "area:" labels.
+      multiple: true
+      options:
+        - web
+        - gateway
+        - server
+        - protocol
+        - docker
+        - ci
+        - Not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: impact
+    attributes:
+      label: Impact
+      description: 'A significant change needs a reviewed design note before any code ("status: needs-design").'
+      options:
+        - label: Adds or changes a wire protocol message
+        - label: Changes the database schema or the internal API
+        - label: Needs a design note
