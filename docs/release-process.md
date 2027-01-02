@@ -408,8 +408,8 @@ variables into the bundle when it builds. `web/Dockerfile` does not set it, so
 every image contains the fallback `ws://localhost:8080`. The value in
 `docker-compose.yml:52` is set at run time, too late for the browser. It goes
 unnoticed because it is the same address. A published image would be unusable on
-any other host until this URL is read at run time. The issue for this is opened
-separately.
+any other host until this URL is read at run time: this is
+[#170](https://github.com/LukaBsr/CIG-Nexus/issues/170).
 
 To be looked at again when the project is first deployed, or when someone asks
 to run it without building, and after the gateway URL is fixed. It would then be
