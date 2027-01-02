@@ -1,8 +1,12 @@
 # Release Process: Versioning, Release Script and Version Check
 
-**Status: proposed and decided 2027-01-02. Nothing described here is built.**
-Design note for [#168](https://github.com/LukaBsr/CIG-Nexus/issues/168). The
-owner's decisions are in §8.
+**Status: decided 2027-01-02, step 1 in progress.** Design note for
+[#168](https://github.com/LukaBsr/CIG-Nexus/issues/168). The owner's decisions
+are in §8. Built so far, by PR of §7.1 (the rest is not built):
+
+- PR 2 (2027-01-02): the seven old CHANGELOG headings in the format of §3.1, the
+  README badge at `v0.7.0`, the gateway description without its version. §1.1
+  and §3.2 describe the state before it.
 
 Cutting a release is manual today, and the places that carry the version have
 drifted apart in most past releases. This note defines when a release is cut
