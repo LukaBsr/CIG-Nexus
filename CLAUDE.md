@@ -200,6 +200,7 @@ ranges as "2026-2027" or "#40 to #49".
 | `docs/security-audit.md` | Verified findings, dependency exposure traces, hardening items | Touching auth, `/internal/*`, cookies, rate limiting, or dependency versions |
 | `docs/architecture-audit.md` | Repo structure audit (record) | Reorganizing docs or moving files |
 | `docs/ci-audit.md` | CI workflow audit (record) | Changing `.github/workflows/` |
+| `docs/release-process.md` | Proposed design (#168): versioning rule, cadence, release workflows, version check, CHANGELOG heading format | Cutting a release, or changing a place that carries the version |
 | `CHANGELOG.md` | Release history | Cutting a release |
 
 Cutting a release touches `HelloHandler.cpp` (`server_version`), the README
