@@ -90,7 +90,7 @@
 - Brand charter updated to v0.3 to describe `main` after #65. It corrects the status-color values, which Tailwind v4 defines in OKLCH (`danger` and `online`, not the v3 hex in earlier drafts), and adds four themes to the catalog (Tar, Chocolate, Espresso, Amethyst), 17 in total. (`docs/design/brand-guidelines.md`, `docs/design/theme-catalog.css`, `docs/design/theme-catalog.json`)
 
 
-## v0.7.0 — 2026-08-16
+## v0.7.0 (2026-08-16)
 
 **Guilds**
 - Guild invites: creation (optional `max_uses`/`expires_in_seconds`), redemption (race-safe against concurrent `max_uses`-limited use), listing, and revocation
@@ -130,7 +130,7 @@
 - `docs/` design records reorganized into topic subfolders (`guilds/`, `social/`, `settings/`)
 - New design docs: guild invites/roster/presence/message-persistence, friends/blocking/DMs/profiles, settings/appearance
 
-## v0.6.0 — 2026-07-31
+## v0.6.0 (2026-07-31)
 
 **Auth**
 - Discord OAuth2 login (PKCE), with RS256 session JWTs decoupled from the httpOnly refresh cookie
@@ -163,7 +163,7 @@
 - `docs/` reorganized into `architecture/`, `auth/`, `guilds/` subfolders
 - Architecture, CI, and security audits documented (`docs/architecture-audit.md`, `docs/ci-audit.md`, `docs/security-audit.md`)
 
-## v0.5.0 — 2026-07-14
+## v0.5.0 (2026-07-14)
 
 - Guilds and channels: server-side data model and protocol handlers (#11), web client UI (#12)
 - Protocol gaps closed, server error handling hardened (#9)
@@ -171,12 +171,12 @@
 - Server test suite made optional via `BUILD_TESTS`, so a plain build no longer compiles Catch2 (#15)
 - Version bumped across `HelloHandler.cpp` and the README badge (#13) — `web/package.json` and `gateway/package.json` jumped straight from `0.1.0` to `0.5.0` in this same commit, having never individually tracked `0.2.0`/`0.3.0`/`0.4.0`
 
-## v0.4.0 — 2026-03-13
+## v0.4.0 (2026-03-13)
 
 - Session identity system and the `IDENTIFY` handshake added (#8)
 - The git tag lands on this commit, but `HelloHandler.cpp`'s `server_version` string was not actually bumped to `"0.4"` until much later, alongside the v0.5.0 work (see above) — for four months, the running server's own `WELCOME.server_version` still read `"0.3"`
 
-## v0.3.0 — 2026-03-05 (no git tag; boundary inferred)
+## v0.3.0 (2026-03-05)
 
 No tag exists for this version. The boundary below is inferred from
 `HelloHandler.cpp`'s `server_version` string changing from `"0.1"` to
@@ -186,12 +186,12 @@ No tag exists for this version. The boundary below is inferred from
 - Initial Next.js web client with gateway connectivity (#5) — merged just before #6
 - Docker Compose stack, initial Dockerfiles, and architecture docs (#7) — merged just after #6; the README's version badge is introduced here for the first time, already reading `v0.3`
 
-## v0.2.0 — 2026-02-25
+## v0.2.0 (2026-02-25)
 
 - Gateway: WebSocket ↔ TCP bridge (#3)
 - Minimal message pipeline, the `HELLO` → `WELCOME` handshake (#4)
 
-## v0.1.0 — 2026-02-09
+## v0.1.0 (2026-02-09)
 
 - TCP framed protocol v0.1 defined (#1)
 - Initial C++ server implementation (#2)
