@@ -83,13 +83,14 @@ Server to client:
 ```json
 {
   "type": "WELCOME",
-  "server_version": "0.5"
+  "server_version": "1.2.3"
 }
 ```
 
 Notes:
 
-- `server_version` currently reflects the server/application version, not the client protocol version field
+- `server_version` is the version of the server application, in the format `MAJOR.MINOR.PATCH` (three decimal numbers separated by dots, with no prefix or suffix); it is not the protocol version that the client sends in `HELLO`
+- the value shown above is only an example, not the current version, and does not change with releases
 
 ### IDENTIFY
 
