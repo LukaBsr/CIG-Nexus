@@ -1,8 +1,14 @@
 # Release Process: Versioning, Release Script and Version Check
 
-**Status: proposed and decided 2027-01-02. Nothing described here is built.**
-Design note for [#168](https://github.com/LukaBsr/CIG-Nexus/issues/168). The
-owner's decisions are in §8.
+**Status: proposed and decided 2027-01-02, partly built.** Design note for
+[#168](https://github.com/LukaBsr/CIG-Nexus/issues/168). The owner's decisions
+are in §8. Of the PRs of §7.1:
+
+- **PR 1, built 2027-01-02:** the server version is one constant,
+  `kServerVersion` in `server/include/Version.hpp`, at `0.7.0`, and the spec
+  gives the format of `server_version`. Rows 1 and 2 of the table in §1.1, and
+  its remark on the `WELCOME` example, describe the state before it.
+- **PRs 2 to 4:** not built.
 
 Cutting a release is manual today, and the places that carry the version have
 drifted apart in most past releases. This note defines when a release is cut

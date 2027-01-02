@@ -200,9 +200,9 @@ ranges as "2026-2027" or "#40 to #49".
 | `docs/security-audit.md` | Verified findings, dependency exposure traces, hardening items | Touching auth, `/internal/*`, cookies, rate limiting, or dependency versions |
 | `docs/architecture-audit.md` | Repo structure audit (record) | Reorganizing docs or moving files |
 | `docs/ci-audit.md` | CI workflow audit (record) | Changing `.github/workflows/` |
-| `docs/release-process.md` | Decided design (#168), not built yet: versioning rule, cadence, release script, version check, publish workflow, CHANGELOG heading format | Cutting a release, or changing a place that carries the version |
+| `docs/release-process.md` | Decided design (#168), partly built (see its status banner): versioning rule, cadence, release script, version check, publish workflow, CHANGELOG heading format | Cutting a release, or changing a place that carries the version |
 | `CHANGELOG.md` | Release history | Cutting a release |
 
-Cutting a release touches `HelloHandler.cpp` (`server_version`), the README
-badge, `web/package.json`, `gateway/package.json`, the CHANGELOG date and
-the git tag, which have drifted apart in past releases.
+Cutting a release touches `server/include/Version.hpp` (`server_version`), the
+README badge, `web/package.json`, `gateway/package.json`, the CHANGELOG date
+and the git tag, which have drifted apart in past releases.
