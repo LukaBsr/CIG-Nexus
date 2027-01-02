@@ -1,5 +1,6 @@
 #include "protocol/handlers/HelloHandler.hpp"
 
+#include "Version.hpp"
 #include "protocol/MessageBuilders.hpp"
 
 namespace protocol {
@@ -61,7 +62,7 @@ Message HelloHandler::handle(const Message& message) const {
 
     Message response;
     response.type = "WELCOME";
-    response.payload = make_welcome("0.7");
+    response.payload = make_welcome(kServerVersion);
     return response;
 }
 
